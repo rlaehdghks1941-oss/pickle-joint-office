@@ -1686,6 +1686,7 @@ function measureBars() {
 function scrollChatToBottom(smooth) {
   const log = $('#chatLog');
   if (!log) return;
+  // 기본은 즉시 이동 — 새 메시지가 올 때마다 전체를 다시 그리므로 애니메이션은 오히려 어긋난다
   if (smooth) log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' });
   else log.scrollTop = log.scrollHeight;
 }
