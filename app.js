@@ -1,7 +1,8 @@
 /* =====================================================================
    합동실 · 공유 일정·메모·회의실 웹앱
    저장: localStorage (기본)  →  Supabase (선택)
-   AI 사원: 브라우저에서 사용자의 API 키로 직접 호출 (키는 이 기기에만)
+   AI 사원: Supabase 함수(ai-proxy)를 거쳐 호출 (키는 이 기기에만 저장, 서버에 남기지 않음)
+            Supabase 를 끈 기기에서는 예전처럼 브라우저에서 직접 호출
    ===================================================================== */
 'use strict';
 
@@ -794,6 +795,106 @@ function buildPrompt(staff, requestText) {
   return { sys, user };
 }
 
+// Supabase 함수 ai-proxy 주소 (Supabase 를 연결한 기기에서만)
+function aiProxyUrl() {
+  return state.sb.on && state.sb.url ? state.sb.url.replace(/\/+$/, '') + '/functions/v1/ai-proxy' : '';
+}
+
+// AI 한 번 호출. 결과는 { ok, status, text } 로 통일한다(성공하면 text 가 답변).
+// Supabase 를 연결했으면 서버 함수(ai-proxy)가 대신 호출한다 — 아이폰 사파리가 Google 등으로
+// 직접 fetch 할 때 나던 "TypeError: Load failed" 를 피하려는 것. 연결 전에는 예전처럼 직접 호출.
+async function askAI({ provider, apiKey, model, sys, user }) {
+  const proxy = aiProxyUrl();
+  if (!proxy) return directCall({ provider, apiKey, model, sys, user });
+
+  let proxyError = null;
+  try {
+    const res = await fetch(proxy, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: state.sb.key,
+        Authorization: 'Bearer ' + state.sb.key
+      },
+      body: JSON.stringify({ provider, apiKey, model, sys, user })
+    });
+    const raw = await res.text().catch(() => '');
+    let j = null;
+    try { j = JSON.parse(raw); } catch (e) { /* 아래에서 안내 */ }
+    if (j && typeof j.ok === 'boolean') {
+      return { ok: !!j.ok, status: Number(j.status) || 0, text: String(j.text || ''), error: String(j.error || '') };
+    }
+    proxyError = new Error('AI 중계 함수 응답을 읽지 못했어요(' + res.status + '). ' + String(raw).replace(/\s+/g, ' ').slice(0, 160));
+  } catch (e) {
+    proxyError = e;
+  }
+
+  // 중계 함수가 없거나 응답이 깨졌을 때: 예전처럼 브라우저에서 직접 한 번 더 시도해 본다
+  try {
+    return await directCall({ provider, apiKey, model, sys, user });
+  } catch (e) {
+    throw proxyError || e;
+  }
+}
+
+// Supabase 없이 이 기기에서만 쓸 때의 직접 호출(데스크톱 브라우저는 보통 정상 동작)
+async function directCall({ provider, apiKey, model, sys, user }) {
+  if (provider === 'openai') {
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
+        temperature: 0.7
+      })
+    });
+    const raw = await res.text();
+    if (!res.ok) return { ok: false, status: res.status, text: raw };
+    const j = JSON.parse(raw);
+    const text = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content || '').trim();
+    return { ok: true, status: 200, text };
+  }
+
+  if (provider === 'claude') {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true'
+      },
+      body: JSON.stringify({ model, max_tokens: 800, system: sys, messages: [{ role: 'user', content: user }] })
+    });
+    const raw = await res.text();
+    if (!res.ok) return { ok: false, status: res.status, text: raw };
+    const j = JSON.parse(raw);
+    const text = (j.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+    return { ok: true, status: 200, text };
+  }
+
+  if (provider === 'gemini') {
+    const payload = JSON.stringify({
+      system_instruction: { parts: [{ text: sys }] },
+      contents: [{ role: 'user', parts: [{ text: user }] }],
+      // Gemini 3.6+ 는 temperature 를 무시하고 경고 헤더만 돌려줘서 뺐다.
+      // 기본 사고(thinking) 토큰이 출력 한도를 다 쓰지 않게 넉넉히 준다.
+      generationConfig: { maxOutputTokens: 2048 }
+    });
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload });
+    const raw = await res.text();
+    if (!res.ok) return { ok: false, status: res.status, text: raw };
+    const j = JSON.parse(raw);
+    const cand = (j.candidates || [])[0];
+    const text = ((cand && cand.content && cand.content.parts) || []).map((p) => p.text || '').join('').trim();
+    return { ok: true, status: 200, text };
+  }
+
+  return { ok: false, status: 0, text: 'unsupported provider: ' + provider };
+}
+
 async function callProvider(id, requestText) {
   const cfg = AI_CFG[id];
   const staff = memberById(id) || AI_STAFF.find((m) => m.id === id);
@@ -802,66 +903,37 @@ async function callProvider(id, requestText) {
 
   if (id === 'ai-chatgpt') {
     const key = state.settings.openaiKey.trim();
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
-        temperature: 0.7
-      })
-    });
-    if (!res.ok) throw new Error('OpenAI ' + res.status + ' ' + (await res.text()).slice(0, 200));
-    const j = await res.json();
-    return (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content || '').trim();
+    const r = await askAI({ provider: 'openai', apiKey: key, model, sys, user });
+    if (!r.ok) throw new Error('OpenAI ' + r.status + ' ' + String(r.text || r.error || '').slice(0, 200));
+    return String(r.text || '').trim();
   }
 
   if (id === 'ai-claude') {
     const key = state.settings.anthropicKey.trim();
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': key,
-        'anthropic-version': '2023-06-01',
-        'anthropic-dangerous-direct-browser-access': 'true'
-      },
-      body: JSON.stringify({ model, max_tokens: 800, system: sys, messages: [{ role: 'user', content: user }] })
-    });
-    if (!res.ok) throw new Error('Anthropic ' + res.status + ' ' + (await res.text()).slice(0, 200));
-    const j = await res.json();
-    return (j.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+    const r = await askAI({ provider: 'claude', apiKey: key, model, sys, user });
+    if (!r.ok) throw new Error('Anthropic ' + r.status + ' ' + String(r.text || r.error || '').slice(0, 200));
+    return String(r.text || '').trim();
   }
 
   if (id === 'ai-gemini') {
     const key = state.settings.googleKey.trim();
     const plan = geminiModelPlan(state.settings[cfg.modelField]);
-    const payload = JSON.stringify({
-      system_instruction: { parts: [{ text: sys }] },
-      contents: [{ role: 'user', parts: [{ text: user }] }],
-      // Gemini 3.6+ 는 temperature 를 무시하고 경고 헤더만 돌려줘서 뺐다.
-      // 기본 사고(thinking) 토큰이 출력 한도를 다 쓰지 않게 넉넉히 준다.
-      generationConfig: { maxOutputTokens: 2048 }
-    });
-    let res = null, errText = '';
+    let last = { status: 0, text: '' };
     for (let i = 0; i < plan.list.length; i++) {
       const m = plan.list[i];
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`;
-      res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload });
-      if (res.ok) {
-        const j = await res.json();
-        const cand = (j.candidates || [])[0];
-        const text = ((cand && cand.content && cand.content.parts) || []).map((p) => p.text || '').join('').trim();
+      const r = await askAI({ provider: 'gemini', apiKey: key, model: m, sys, user });
+      if (r.ok) {
+        const text = String(r.text || '').trim();
         // 설정한 모델을 못 써서 다른 모델로 답한 사실은 숨기지 않고 알린다
         const note = (plan.chosen && i > 0) ? `\n\n(설정한 모델 '${plan.chosen}'을(를) 쓸 수 없어 기본 모델 '${m}'로 답했어요.)` : '';
         return text + note;
       }
-      errText = await res.text().catch(() => '');
+      last = { status: r.status, text: r.text };
       // 모델이 없을 때(404)만 다음 후보로 넘어가고, 키 오류·한도 초과는 바로 알린다
-      if (res.status === 404 && i < plan.list.length - 1) continue;
-      throw new Error(googleErrorHint(res.status, errText));
+      if (r.status === 404 && i < plan.list.length - 1) continue;
+      throw new Error(googleErrorHint(r.status, r.text));
     }
-    throw new Error(googleErrorHint(res ? res.status : 0, errText));
+    throw new Error(googleErrorHint(last.status, last.text));
   }
   return '';
 }

@@ -1,0 +1,7 @@
+# 합동실 · Supabase 로컬 설정 (CLI 배포용)
+# 배포: supabase functions deploy ai-proxy --project-ref rjidlzdvsfzyjkojjdfa
+project_id = "rjidlzdvsfzyjkojjdfa"
+
+[functions.ai-proxy]
+# 앱은 로그인 세션 없이 publishable(anon) 키로만 호출하므로 JWT 검증을 끈다.
+verify_jwt = false

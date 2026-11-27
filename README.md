@@ -53,6 +53,20 @@
 
 값은 `app.js` 의 `SUPABASE_DEFAULT` 에 있고, ⚙️ 설정 → ☁️ Supabase 공유 저장에서 확인·변경할 수 있습니다.
 
+### AI 호출 중계 함수 (`ai-proxy`)
+
+아이폰 사파리에서 Google·OpenAI·Anthropic 서버를 브라우저에서 직접 부르면 `TypeError: Load failed`(CORS·네트워크 차단)가 납니다. 그래서 앱은 Supabase **Edge Function** 을 거쳐 호출합니다.
+
+- 주소: `https://rjidlzdvsfzyjkojjdfa.supabase.co/functions/v1/ai-proxy`
+- 소스: [`supabase/functions/ai-proxy/index.ts`](supabase/functions/ai-proxy/index.ts) · 설정: [`supabase/config.toml`](supabase/config.toml)
+- 요청: `{ provider: "gemini"|"claude"|"openai", apiKey, model, sys, user }` → 응답: `{ ok, status, text, error }` (항상 200 JSON + CORS 헤더)
+- `apiKey` 는 중계하는 동안만 쓰고 **서버에 저장하지 않습니다.** Supabase 를 끈 기기에서는 예전처럼 브라우저에서 직접 호출합니다.
+
+```bash
+# 함수 다시 배포 (Supabase CLI 필요)
+supabase functions deploy ai-proxy --project-ref rjidlzdvsfzyjkojjdfa
+```
+
 ### 다른 Supabase 프로젝트로 바꾸고 싶다면
 1. [supabase.com](https://supabase.com) 에서 새 프로젝트 생성
 2. **SQL Editor** 에 [`supabase-schema.sql`](supabase-schema.sql) 전체를 붙여넣고 **Run**
