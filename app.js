@@ -843,7 +843,10 @@ function talkPlan(targets) {
 function updateDiscussButton() {
   const btn = $('#btnDiscuss');
   if (!btn) return;
-  btn.textContent = discussion.running ? '⏹ 중단' : '🤝 합동 토론';
+  // 아이콘은 항상 보이고 글자는 넓은 화면에서만(버튼 안 span) — 휴대폰에서는 아이콘만 남는다
+  btn.innerHTML = discussion.running
+    ? '⏹<span class="btn-label"> 중단</span>'
+    : '🤝<span class="btn-label"> 합동 토론</span>';
   btn.classList.toggle('is-running', discussion.running);
   const sum = $('#btnSummonAll');
   if (sum) sum.disabled = discussion.running; // 토론 중에 전원 소집이 끼어들지 않게
@@ -1695,7 +1698,7 @@ function toggleChatZoom(force) {
   card.classList.toggle('is-zoom', on);
   document.body.classList.toggle('chat-zoomed', on);
   const btn = $('#btnChatZoom');
-  if (btn) btn.textContent = on ? '✕ 닫기' : '⛶ 크게';
+  if (btn) btn.innerHTML = on ? '✕<span class="btn-label"> 닫기</span>' : '⛶<span class="btn-label"> 크게</span>';
   scrollChatToBottom();
 }
 

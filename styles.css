@@ -556,7 +556,13 @@ body.chat-zoomed{overflow:hidden;}
   .chat-head strong{font-size:13.5px;}
   .chat-head p{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
   .chat-head-actions{gap:5px;}
-  .chat-head-actions .btn{padding:7px 10px;font-size:12px;min-height:36px;}
+  .chat-head-actions .btn{padding:6px 9px;font-size:13px;min-height:38px;}
+  /* 휴대폰에서는 버튼을 아이콘만으로 — 한 줄에 들어가게 */
+  .chat-head-actions .btn-label{display:none;}
+  .chat-head-actions .btn{min-width:42px;}
+  /* 가는 화면에서는 스크롤바를 보이지 않게(손가락으로 미는 화면) */
+  .chat-log,.mention-row,.members-scroll,.tabs{scrollbar-width:none;}
+  .chat-log::-webkit-scrollbar,.mention-row::-webkit-scrollbar,.members-scroll::-webkit-scrollbar{width:0;height:0;}
   .chat-log{padding:12px 12px 10px;}
   .msg{max-width:92%;}
   .chat-composer{padding:8px 10px calc(9px + var(--safe-b));}

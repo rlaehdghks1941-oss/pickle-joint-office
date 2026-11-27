@@ -117,16 +117,16 @@
           <p id="chatSub">팀장과 사원들이 함께 이야기하는 방</p>
         </div>
         <div class="chat-head-actions">
-          <button class="btn btn-warm" id="btnSummonAll" type="button">📣 전체 소집</button>
-          <button class="btn btn-talk" id="btnDiscuss" type="button" title="사원들이 차례로 주고받는 합동 토론">🤝 합동 토론</button>
-          <button class="btn btn-ghost only-wide" id="btnChatZoom" type="button" title="대화창을 화면 가득 크게 보기">⛶ 크게</button>
+          <button class="btn btn-warm" id="btnSummonAll" type="button" title="켜 둔 사원을 모두 부릅니다">📣<span class="btn-label"> 전체 소집</span></button>
+          <button class="btn btn-talk" id="btnDiscuss" type="button" title="사원들이 차례로 주고받는 합동 토론">🤝<span class="btn-label"> 합동 토론</span></button>
+          <button class="btn btn-ghost only-wide" id="btnChatZoom" type="button" title="대화창을 화면 가득 크게 보기">⛶<span class="btn-label"> 크게</span></button>
         </div>
       </div>
       <div class="chat-log" id="chatLog" aria-live="polite"></div>
       <div class="chat-composer">
         <div class="mention-row" id="mentionRow"></div>
         <div class="chat-input-row">
-          <textarea id="chatInput" class="textarea" rows="1" placeholder="메시지를 입력하세요. @ChatGPT 처럼 부르면 그 사원이 답합니다. (🤝 합동 토론을 누르면 입력한 주제로 사원들이 차례로 토론해요)"></textarea>
+          <textarea id="chatInput" class="textarea" rows="1" placeholder="메시지를 입력하세요. @ChatGPT 처럼 부르면 그 사원이 답해요"></textarea>
           <button class="btn btn-primary" id="btnSendChat" type="button">보내기</button>
         </div>
       </div>
