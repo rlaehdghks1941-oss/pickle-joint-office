@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#f6f1e8" />
+<title>합동실 · AI 사원 합동 오피스</title>
+<meta name="description" content="팀장과 AI 사원(피클·ChatGPT·Claude·Gemini)이 함께 쓰는 공유 일정·메모·회의실 웹앱" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23223a4a'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle'%3E%F0%9F%8F%A2%3C/text%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://cdn.jsdelivr.net" />
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">🏢</div>
+    <div class="brand-text">
+      <h1>합동실</h1>
+      <p id="brandSub">팀장 김동환 · AI 사원 합동 오피스</p>
+    </div>
+  </div>
+  <div class="topbar-actions">
+    <span id="syncPill" class="pill pill-local" title="저장 방식">💾 이 기기에 저장</span>
+    <button id="btnGuide" class="btn btn-ghost" type="button">🔗 연동 가이드</button>
+    <button id="btnSettings" class="btn btn-ghost" type="button">⚙️ 설정</button>
+  </div>
+</header>
+
+<section class="stats" id="stats" aria-label="오늘 요약"></section>
+
+<section class="members-wrap" aria-label="팀 명부">
+  <div class="members-scroll" id="membersStrip"></div>
+</section>
+
+<nav class="tabs" role="tablist" aria-label="화면 전환">
+  <button class="tab is-active" data-view="schedule" role="tab" type="button">🗓 일정 보드</button>
+  <button class="tab" data-view="memo" role="tab" type="button">📝 메모 보드</button>
+  <button class="tab" data-view="chat" role="tab" type="button">💬 회의실</button>
+</nav>
+
+<main class="main">
+
+  <!-- ================= 일정 보드 ================= -->
+  <section class="view is-active" id="view-schedule" role="tabpanel">
+    <div class="card toolbar">
+      <div class="toolbar-row">
+        <div class="month-nav">
+          <button class="icon-btn" id="btnPrevMonth" type="button" aria-label="이전 달">‹</button>
+          <strong id="monthLabel">2026년 11월</strong>
+          <button class="icon-btn" id="btnNextMonth" type="button" aria-label="다음 달">›</button>
+          <button class="btn btn-tiny" id="btnTodayMonth" type="button">오늘</button>
+        </div>
+        <div class="seg" role="group" aria-label="보기 방식">
+          <button class="seg-btn is-active" data-sched-view="calendar" type="button">달력</button>
+          <button class="seg-btn" data-sched-view="timeline" type="button">타임라인</button>
+        </div>
+        <button class="btn btn-primary" id="btnAddSchedule" type="button">+ 일정 추가</button>
+      </div>
+      <div class="chip-row" id="schedFilter"></div>
+    </div>
+
+    <div id="calendarWrap" class="card calendar-card">
+      <div class="cal-head" id="calHead"></div>
+      <div class="cal-grid" id="calGrid"></div>
+    </div>
+    <div id="timelineWrap" class="hidden"></div>
+  </section>
+
+  <!-- ================= 메모 보드 ================= -->
+  <section class="view" id="view-memo" role="tabpanel">
+    <div class="card memo-composer">
+      <div class="composer-head">
+        <div class="seg" role="group" aria-label="글 종류">
+          <button class="seg-btn is-active" data-memo-kind="memo" type="button">📝 메모</button>
+          <button class="seg-btn" data-memo-kind="todo" type="button">✅ 할 일</button>
+        </div>
+        <label class="inline-field">
+          <span>작성자</span>
+          <select id="memoAuthor" class="select"></select>
+        </label>
+      </div>
+      <textarea id="memoText" class="textarea" rows="2" placeholder="공유할 메모나 할 일을 적어 주세요. (Ctrl/⌘ + Enter 로 등록)"></textarea>
+      <div class="composer-foot">
+        <span class="hint" id="memoHint">팀장 포함 누구나 이 보드에 글을 남길 수 있어요.</span>
+        <button class="btn btn-primary" id="btnAddMemo" type="button">등록</button>
+      </div>
+    </div>
+
+    <div class="toolbar-flat">
+      <div class="chip-row" id="memoFilter"></div>
+      <label class="switch">
+        <input type="checkbox" id="hideDone" />
+        <span>완료한 일 숨기기</span>
+      </label>
+    </div>
+    <div id="memoList" class="memo-grid"></div>
+  </section>
+
+  <!-- ================= 회의실 ================= -->
+  <section class="view" id="view-chat" role="tabpanel">
+    <div class="card chat-card">
+      <div class="chat-head">
+        <div>
+          <strong>합동실 회의실</strong>
+          <p id="chatSub">팀장과 사원들이 함께 이야기하는 방</p>
+        </div>
+        <button class="btn btn-warm" id="btnSummonAll" type="button">📣 전체 소집</button>
+      </div>
+      <div class="chat-log" id="chatLog" aria-live="polite"></div>
+      <div class="chat-composer">
+        <div class="mention-row" id="mentionRow"></div>
+        <div class="chat-input-row">
+          <textarea id="chatInput" class="textarea" rows="1" placeholder="메시지를 입력하세요. @ChatGPT 처럼 부르면 그 사원이 답합니다."></textarea>
+          <button class="btn btn-primary" id="btnSendChat" type="button">보내기</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <span>합동실 v1 · <a href="https://github.com/rlaehdghks1941-oss/pickle-joint-office" target="_blank" rel="noopener">GitHub 저장소</a></span>
+  <span id="footMode">로컬 저장 모드</span>
+</footer>
+
+<!-- ================= 일정 추가/수정 모달 ================= -->
+<div class="modal" id="scheduleModal" hidden>
+  <div class="modal-backdrop" data-close="scheduleModal"></div>
+  <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="scheduleModalTitle">
+    <div class="modal-head">
+      <h2 id="scheduleModalTitle">일정 추가</h2>
+      <button class="icon-btn" data-close="scheduleModal" type="button" aria-label="닫기">✕</button>
+    </div>
+    <form id="scheduleForm" class="modal-body">
+      <input type="hidden" id="schedId" />
+      <label class="field">
+        <span>일정 제목</span>
+        <input id="schedTitle" class="input" type="text" required maxlength="120" placeholder="예: 주간 보고 정리" />
+      </label>
+      <div class="field-row">
+        <label class="field">
+          <span>날짜</span>
+          <input id="schedDate" class="input" type="date" required />
+        </label>
+        <label class="field">
+          <span>시간</span>
+          <input id="schedTime" class="input" type="time" />
+        </label>
+      </div>
+      <div class="field-row">
+        <label class="field">
+          <span>담당</span>
+          <select id="schedAssignee" class="select"></select>
+        </label>
+        <label class="field">
+          <span>상태</span>
+          <select id="schedStatus" class="select">
+            <option value="planned">예정</option>
+            <option value="doing">진행 중</option>
+            <option value="done">완료</option>
+          </select>
+        </label>
+      </div>
+      <label class="field">
+        <span>메모 (선택)</span>
+        <textarea id="schedNote" class="textarea" rows="2" placeholder="장소, 준비물, 참고 사항"></textarea>
+      </label>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-danger-ghost hidden" id="btnDeleteSchedule">삭제</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost" data-close="scheduleModal">취소</button>
+        <button type="submit" class="btn btn-primary">저장</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ================= 설정 모달 ================= -->
+<div class="modal" id="settingsModal" hidden>
+  <div class="modal-backdrop" data-close="settingsModal"></div>
+  <div class="modal-panel modal-wide" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-head">
+      <h2 id="settingsTitle">⚙️ 설정</h2>
+      <button class="icon-btn" data-close="settingsModal" type="button" aria-label="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+
+      <section class="set-block">
+        <h3>👔 팀 정보</h3>
+        <label class="field">
+          <span>팀장 이름</span>
+          <input id="setLeaderName" class="input" type="text" maxlength="20" />
+        </label>
+        <div class="field">
+          <span>피클 사원 (초대한 다른 피클)</span>
+          <div id="pickleList" class="pickle-list"></div>
+          <div class="add-row">
+            <input id="newPickleName" class="input" type="text" maxlength="20" placeholder="피클 이름 (예: 다온)" />
+            <input id="newPickleEmoji" class="input input-emoji" type="text" maxlength="2" placeholder="🧩" />
+            <button class="btn btn-ghost" id="btnAddPickle" type="button">추가</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="set-block">
+        <h3>🔑 AI 사원 API 키 <span class="tag-soft">이 브라우저에만 저장</span></h3>
+        <p class="note">키를 넣으면 회의실에서 <b>@ChatGPT</b>·<b>@Claude</b>·<b>@Gemini</b>가 실제로 답합니다. 키는 이 기기의 브라우저 저장소에만 보관되고 GitHub나 다른 사람에게 전송되지 않아요.</p>
+        <div class="key-card">
+          <div class="key-head"><span class="dot" style="background:#10a37f"></span><strong>ChatGPT (OpenAI)</strong></div>
+          <input id="setOpenaiKey" class="input" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false" />
+          <input id="setOpenaiModel" class="input input-model" type="text" placeholder="모델 (기본 gpt-4o-mini)" />
+        </div>
+        <div class="key-card">
+          <div class="key-head"><span class="dot" style="background:#d97757"></span><strong>Claude (Anthropic)</strong></div>
+          <input id="setAnthropicKey" class="input" type="password" placeholder="sk-ant-..." autocomplete="off" spellcheck="false" />
+          <input id="setAnthropicModel" class="input input-model" type="text" placeholder="모델 (기본 claude-3-5-haiku-latest)" />
+        </div>
+        <div class="key-card">
+          <div class="key-head"><span class="dot" style="background:#4285f4"></span><strong>Gemini (Google)</strong></div>
+          <input id="setGoogleKey" class="input" type="password" placeholder="AIza..." autocomplete="off" spellcheck="false" />
+          <input id="setGoogleModel" class="input input-model" type="text" placeholder="모델 (기본 gemini-2.0-flash)" />
+        </div>
+      </section>
+
+      <section class="set-block">
+        <h3>☁️ Supabase 공유 저장 <span class="tag-soft">여러 기기·외부 피클</span></h3>
+        <p class="note">Supabase를 연결하면 이 기기뿐 아니라 다른 기기와 외부 피클도 같은 일정·메모를 봅니다. 연결 전에는 이 브라우저에 자동 저장돼요.</p>
+        <label class="field">
+          <span>Project URL</span>
+          <input id="setSbUrl" class="input" type="url" placeholder="https://xxxxxxxx.supabase.co" autocomplete="off" spellcheck="false" />
+        </label>
+        <label class="field">
+          <span>Anon (public) key</span>
+          <input id="setSbKey" class="input" type="password" placeholder="eyJhbGciOi..." autocomplete="off" spellcheck="false" />
+        </label>
+        <div class="btn-row">
+          <button class="btn btn-ghost" id="btnTestSb" type="button">연결 테스트</button>
+          <button class="btn btn-ghost" id="btnCopySchema" type="button">📋 schema.sql 복사</button>
+          <button class="btn btn-ghost" id="btnOpenGuide" type="button">연동 가이드 열기</button>
+        </div>
+        <p class="status-line" id="sbStatus">아직 연결되지 않았어요.</p>
+      </section>
+
+      <section class="set-block">
+        <h3>🛠 데이터</h3>
+        <div class="btn-row">
+          <button class="btn btn-ghost" id="btnExport" type="button">JSON 내보내기</button>
+          <button class="btn btn-ghost" id="btnImport" type="button">JSON 가져오기</button>
+          <input type="file" id="importFile" accept="application/json" hidden />
+        </div>
+        <p class="note">내보낸 파일은 다른 기기에서 그대로 불러올 수 있어요.</p>
+      </section>
+
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close="settingsModal">닫기</button>
+        <button type="button" class="btn btn-primary" id="btnSaveSettings">저장</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= 연동 가이드 모달 ================= -->
+<div class="modal" id="guideModal" hidden>
+  <div class="modal-backdrop" data-close="guideModal"></div>
+  <div class="modal-panel modal-wide" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
+    <div class="modal-head">
+      <h2 id="guideTitle">🔗 외부 피클 · AI 연동 가이드</h2>
+      <button class="icon-btn" data-close="guideModal" type="button" aria-label="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="seg seg-wide" id="guideTabs" role="tablist">
+        <button class="seg-btn is-active" data-guide="setup" type="button">① Supabase 준비</button>
+        <button class="seg-btn" data-guide="invite" type="button">② 외부 사원 초대</button>
+        <button class="seg-btn" data-guide="api" type="button">③ REST API 예시</button>
+      </div>
+
+      <div class="guide-pane is-active" data-pane="setup">
+        <ol class="steps">
+          <li><b>supabase.com</b> 에서 무료 프로젝트를 하나 만듭니다.</li>
+          <li>왼쪽 메뉴 <b>SQL Editor</b> 에 아래 스키마를 붙여넣고 <b>Run</b>.</li>
+          <li><b>Project Settings → API</b> 에서 <b>Project URL</b> 과 <b>anon public key</b> 를 복사합니다.</li>
+          <li>이 앱의 <b>⚙️ 설정 → Supabase 공유 저장</b> 에 붙여넣고 저장하면 끝!</li>
+        </ol>
+        <div class="code-head">
+          <strong>supabase-schema.sql</strong>
+          <button class="btn btn-tiny btn-ghost" id="btnCopySchema2" type="button">복사</button>
+        </div>
+        <pre class="code" id="schemaCode"></pre>
+      </div>
+
+      <div class="guide-pane" data-pane="invite">
+        <p class="note">다른 피클이나 커스텀 GPT에게 아래 내용을 알려주면, 같은 보드에 일정·메모를 남기고 읽을 수 있어요. (Supabase를 먼저 연결해 주세요.)</p>
+        <div class="code-head">
+          <strong>초대 정보</strong>
+          <button class="btn btn-tiny btn-ghost" id="btnCopyInvite" type="button">복사</button>
+        </div>
+        <pre class="code" id="inviteCode"></pre>
+        <div class="btn-row">
+          <button class="btn btn-ghost" id="btnCopyInvitePrompt" type="button">📋 연동 요청 프롬프트 복사</button>
+        </div>
+        <p class="note">영어로 된 안내가 필요하면 <b>연동 요청 프롬프트</b>를 그대로 붙여넣어 주세요.</p>
+      </div>
+
+      <div class="guide-pane" data-pane="api">
+        <p class="note">모든 요청에 <code>apikey</code> 와 <code>Authorization: Bearer &lt;anon key&gt;</code> 헤더가 필요합니다.</p>
+        <div class="code-head"><strong>일정 읽기</strong><button class="btn btn-tiny btn-ghost" data-copy-target="apiSchedules" type="button">복사</button></div>
+        <pre class="code" id="apiSchedules"></pre>
+        <div class="code-head"><strong>메모(할 일) 추가</strong><button class="btn btn-tiny btn-ghost" data-copy-target="apiMemos" type="button">복사</button></div>
+        <pre class="code" id="apiMemos"></pre>
+        <div class="code-head"><strong>할 일 완료 처리</strong><button class="btn btn-tiny btn-ghost" data-copy-target="apiPatch" type="button">복사</button></div>
+        <pre class="code" id="apiPatch"></pre>
+      </div>
+
+      <div class="modal-foot">
+        <button type="button" class="btn btn-primary" data-close="guideModal">확인</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1312 @@
+/* =====================================================================
+   합동실 · 공유 일정·메모·회의실 웹앱
+   저장: localStorage (기본)  →  Supabase (선택)
+   AI 사원: 브라우저에서 사용자의 API 키로 직접 호출 (키는 이 기기에만)
+   ===================================================================== */
+'use strict';
+
+/* ---------------------------------------------------------------- 상수 */
+const LS = {
+  settings: 'pjo.settings.v1',
+  memos: 'pjo.memos.v1',
+  schedules: 'pjo.schedules.v1',
+  messages: 'pjo.messages.v1',
+  pickles: 'pjo.pickles.v1',
+  ui: 'pjo.ui.v1'
+};
+
+const AI_STAFF = [
+  { id: 'ai-chatgpt', name: 'ChatGPT', role: 'staff', kind: 'chatgpt', emoji: '💬', color: '#10a37f', provider: 'OpenAI' },
+  { id: 'ai-claude',  name: 'Claude',  role: 'staff', kind: 'claude',  emoji: '🧠', color: '#d97757', provider: 'Anthropic' },
+  { id: 'ai-gemini',  name: 'Gemini',  role: 'staff', kind: 'gemini',  emoji: '✨', color: '#4285f4', provider: 'Google' }
+];
+
+const AI_CFG = {
+  'ai-chatgpt': { label: 'ChatGPT', keyField: 'openaiKey', modelField: 'openaiModel', model: 'gpt-4o-mini' },
+  'ai-claude':  { label: 'Claude',  keyField: 'anthropicKey', modelField: 'anthropicModel', model: 'claude-3-5-haiku-latest' },
+  'ai-gemini':  { label: 'Gemini',  keyField: 'googleKey', modelField: 'googleModel', model: 'gemini-2.0-flash' }
+};
+
+const STATUS_LABEL = { planned: '예정', doing: '진행 중', done: '완료' };
+const KIND_LABEL = { leader: '팀장', pickle: '피클', chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' };
+const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
+
+const SETTINGS_DEFAULT = {
+  leaderName: '김동환',
+  openaiKey: '', openaiModel: 'gpt-4o-mini',
+  anthropicKey: '', anthropicModel: 'claude-3-5-haiku-latest',
+  googleKey: '', googleModel: 'gemini-2.0-flash',
+  sbUrl: '', sbKey: ''
+};
+
+const TABLES = ['memos', 'schedules', 'messages'];
+
+/* ---------------------------------------------------------------- 상태 */
+const state = {
+  settings: { ...SETTINGS_DEFAULT },
+  memos: [],
+  schedules: [],
+  messages: [],
+  pickles: [],
+  sb: { on: false, url: '', key: '' },
+  typing: new Set(),
+  polling: null,
+  ui: {
+    view: 'schedule',
+    schedView: 'calendar',
+    cal: { y: new Date().getFullYear(), m: new Date().getMonth() },
+    schedFilter: 'all',
+    memoFilter: 'all',
+    memoKind: 'memo',
+    hideDone: false
+  }
+};
+
+/* ---------------------------------------------------------------- 유틸 */
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad2 = (n) => String(n).padStart(2, '0');
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function dateStr(d) { return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; }
+function todayStr() { return dateStr(new Date()); }
+function parseDate(s) { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, (m || 1) - 1, d || 1, 12); }
+
+function dayLabel(s, withYear = false) {
+  const d = parseDate(s);
+  return `${withYear ? d.getFullYear() + '년 ' : ''}${d.getMonth() + 1}월 ${d.getDate()}일 (${WEEKDAY[d.getDay()]})`;
+}
+
+function timeAgo(iso) {
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return '';
+  const diff = Date.now() - t;
+  if (diff < 60e3) return '방금';
+  if (diff < 3600e3) return `${Math.floor(diff / 60e3)}분 전`;
+  if (diff < 86400e3) return `${Math.floor(diff / 3600e3)}시간 전`;
+  const d = new Date(iso);
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function clock(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/* ---------------------------------------------------------------- 명부 */
+function leader() {
+  return {
+    id: 'leader', name: state.settings.leaderName || '김동환', role: 'leader',
+    kind: 'leader', emoji: '👔', color: '#22394a', status: 'online'
+  };
+}
+function members() { return [leader(), ...state.pickles, ...AI_STAFF]; }
+function memberById(id) { return members().find((m) => m.id === id) || null; }
+function hasKey(id) { const c = AI_CFG[id]; return !!(c && (state.settings[c.keyField] || '').trim()); }
+function staffStatus(m) {
+  if (m.role === 'leader') return 'online';
+  if (AI_CFG[m.id]) return hasKey(m.id) ? 'ready' : 'off';
+  return 'ready';
+}
+
+/* ---------------------------------------------------------------- 저장 */
+function loadLocal() {
+  try { state.settings = { ...SETTINGS_DEFAULT, ...(JSON.parse(localStorage.getItem(LS.settings) || '{}')) }; } catch (e) { /* ignore */ }
+  state.memos = safeParse(LS.memos, []);
+  state.schedules = safeParse(LS.schedules, []);
+  state.messages = safeParse(LS.messages, []);
+  state.pickles = safeParse(LS.pickles, [{ id: 'pickle-koko', name: '코코', role: 'staff', kind: 'pickle', emoji: '🍀', color: '#7c5cff' }]);
+}
+function safeParse(key, fallback) {
+  try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return Array.isArray(v) ? v : fallback; } catch (e) { return fallback; }
+}
+function saveLocal() {
+  try {
+    localStorage.setItem(LS.memos, JSON.stringify(state.memos));
+    localStorage.setItem(LS.schedules, JSON.stringify(state.schedules));
+    localStorage.setItem(LS.messages, JSON.stringify(state.messages));
+    localStorage.setItem(LS.pickles, JSON.stringify(state.pickles));
+  } catch (e) { toast('이 브라우저에 저장하지 못했어요 (용량 초과일 수 있어요)'); }
+}
+function saveSettings() {
+  try { localStorage.setItem(LS.settings, JSON.stringify(state.settings)); } catch (e) { /* ignore */ }
+}
+
+/* ---------------------------------------------------------------- Supabase */
+async function sbFetch(path, opts = {}) {
+  const base = state.sb.url.replace(/\/+$/, '');
+  const headers = Object.assign({
+    apikey: state.sb.key,
+    Authorization: 'Bearer ' + state.sb.key,
+    'Content-Type': 'application/json'
+  }, opts.headers || {});
+  const res = await fetch(base + '/rest/v1' + path, {
+    method: opts.method || 'GET',
+    headers,
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body)
+  });
+  if (!res.ok) {
+    const txt = (await res.text().catch(() => '')) || res.statusText;
+    throw new Error(`${res.status} ${txt.slice(0, 220)}`);
+  }
+  if (res.status === 204) return null;
+  const txt = await res.text();
+  return txt ? JSON.parse(txt) : null;
+}
+
+async function connectSupabase({ silent = false } = {}) {
+  const url = (state.settings.sbUrl || '').trim();
+  const key = (state.settings.sbKey || '').trim();
+  if (!url || !key) { disconnectSupabase(); return false; }
+
+  state.sb = { on: true, url, key };
+  try {
+    const remote = {};
+    for (const t of TABLES) remote[t] = await sbFetch(`/${t}?select=*&order=created_at.asc&limit=2000`) || [];
+
+    // 원격이 비어 있고 이 기기에 내용이 있으면 올려서 시작
+    const seeded = [];
+    for (const t of TABLES) {
+      if (remote[t].length === 0 && state[t].length > 0) {
+        await sbFetch(`/${t}`, { method: 'POST', body: state[t], headers: { Prefer: 'return=minimal' } });
+        remote[t] = state[t].slice();
+        seeded.push(t);
+      }
+    }
+
+    for (const t of TABLES) state[t] = remote[t];
+    await pushMembers();
+
+    saveLocal();
+    updateSyncPill();
+    renderAll();
+    startPolling();
+    if (!silent) toast(seeded.length ? '☁️ Supabase 연결 완료 · 이 기기 내용을 서버로 올렸어요' : '☁️ Supabase 연결 완료 · 이제 다른 기기와 함께 써요');
+    setSbStatus('ok', `연결됨 · ${url.replace(/^https?:\/\//, '')}`);
+    return true;
+  } catch (e) {
+    state.sb = { on: false, url: '', key: '' };
+    stopPolling();
+    updateSyncPill();
+    renderAll();
+    setSbStatus('bad', '연결 실패: ' + e.message);
+    if (!silent) toast('☁️ 연결 실패 · URL·키와 테이블을 확인해 주세요');
+    return false;
+  }
+}
+
+function disconnectSupabase() {
+  state.sb = { on: false, url: '', key: '' };
+  stopPolling();
+  updateSyncPill();
+  setSbStatus('', '아직 연결되지 않았어요.');
+}
+
+async function pushMembers() {
+  if (!state.sb.on) return;
+  const rows = members().map((m) => ({
+    id: m.id, name: m.name, role: m.role, kind: m.kind,
+    emoji: m.emoji, color: m.color, status: staffStatus(m)
+  }));
+  try {
+    await sbFetch('/members?on_conflict=id', {
+      method: 'POST', body: rows,
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }
+    });
+  } catch (e) { /* members 는 참고용이라 실패해도 계속 */ }
+}
+
+function startPolling() {
+  stopPolling();
+  state.polling = setInterval(pullRemote, 7000);
+}
+function stopPolling() {
+  if (state.polling) { clearInterval(state.polling); state.polling = null; }
+}
+async function pullRemote() {
+  if (!state.sb.on || document.hidden) return;
+  try {
+    const next = {};
+    for (const t of TABLES) next[t] = await sbFetch(`/${t}?select=*&order=created_at.asc&limit=2000`) || [];
+    let changed = false;
+    for (const t of TABLES) {
+      if (JSON.stringify(next[t]) !== JSON.stringify(state[t])) { state[t] = next[t]; changed = true; }
+    }
+    if (changed) { saveLocal(); renderAll(); }
+  } catch (e) { /* 조용히 넘어가고 다음 주기에 재시도 */ }
+}
+
+async function dbInsert(table, row) {
+  state[table].push(row);
+  saveLocal(); renderAll();
+  if (!state.sb.on) return true;
+  try {
+    await sbFetch('/' + table, { method: 'POST', body: [row], headers: { Prefer: 'return=minimal' } });
+    return true;
+  } catch (e) {
+    toast('☁️ 서버 저장 실패 · 이 기기에는 저장됐어요');
+    return false;
+  }
+}
+async function dbUpdate(table, id, patch) {
+  const item = state[table].find((x) => x.id === id);
+  if (!item) return;
+  Object.assign(item, patch);
+  saveLocal(); renderAll();
+  if (!state.sb.on) return;
+  try {
+    await sbFetch(`/${table}?id=eq.${encodeURIComponent(id)}`, { method: 'PATCH', body: patch, headers: { Prefer: 'return=minimal' } });
+  } catch (e) { toast('☁️ 서버 수정 실패 · 이 기기에는 반영됐어요'); }
+}
+async function dbDelete(table, id) {
+  state[table] = state[table].filter((x) => x.id !== id);
+  saveLocal(); renderAll();
+  if (!state.sb.on) return;
+  try {
+    await sbFetch(`/${table}?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+  } catch (e) { toast('☁️ 서버 삭제 실패 · 새로고침하면 다시 나타날 수 있어요'); }
+}
+
+/* ---------------------------------------------------------------- 렌더 공통 */
+function renderAll() {
+  renderStats();
+  renderMembers();
+  renderSelects();
+  renderSchedule();
+  renderMemo();
+  renderChat();
+  updateBrand();
+  updateSyncPill();
+}
+
+function updateBrand() {
+  $('#brandSub').textContent = `팀장 ${state.settings.leaderName || '김동환'} · AI 사원 합동 오피스`;
+  $('#footMode').textContent = state.sb.on ? 'Supabase 공유 저장 모드' : '이 기기 저장 모드 (localStorage)';
+}
+
+function updateSyncPill() {
+  const pill = $('#syncPill');
+  if (!pill) return;
+  if (state.sb.on) { pill.textContent = '☁️ Supabase 공유 중'; pill.className = 'pill pill-cloud'; }
+  else { pill.textContent = '💾 이 기기에 저장'; pill.className = 'pill pill-local'; }
+}
+
+function avatarHTML(m, size) {
+  const color = m.color || '#8b8175';
+  return `<span class="avatar" style="background:${esc(color)}22;box-shadow:inset 0 0 0 1.5px ${esc(color)}55">${esc(m.emoji || '🙂')}</span>`;
+}
+
+/* ---------------------------------------------------------------- 요약 */
+function openTodos() { return state.memos.filter((m) => m.kind === 'todo' && !m.done); }
+function schedulesOn(dateS) { return state.schedules.filter((s) => s.date === dateS); }
+
+function renderStats() {
+  const today = todayStr();
+  const todaySched = schedulesOn(today);
+  const open = openTodos();
+  const doing = todaySched.filter((s) => s.status === 'doing').length;
+  const items = [
+    { b: `${todaySched.length}건`, s: `오늘(${dayLabel(today)}) 일정`, cls: doing ? 'is-warn' : '' },
+    { b: `${open.length}개`, s: '미완료 할 일', cls: open.length ? 'is-warn' : 'is-ok' },
+    { b: `${state.schedules.length}건`, s: '전체 등록 일정', cls: '' },
+    { b: `${members().length}명`, s: '함께하는 사원', cls: '' }
+  ];
+  $('#stats').innerHTML = items.map((i) => `<div class="stat ${i.cls}"><b>${esc(i.b)}</b><span>${esc(i.s)}</span></div>`).join('');
+}
+
+/* ---------------------------------------------------------------- 명부 */
+function renderMembers() {
+  const strip = $('#membersStrip');
+  const list = members();
+  strip.innerHTML = list.map((m) => {
+    const status = staffStatus(m);
+    const roleText = m.role === 'leader'
+      ? '팀장 · 재실'
+      : (AI_CFG[m.id] ? `AI 사원 · ${hasKey(m.id) ? '대기 중' : '키 필요'}` : '피클 사원 · 대기 중');
+    const badge = m.role === 'leader'
+      ? '<span class="badge badge-leader">팀장</span>'
+      : `<span class="badge badge-staff">사원</span>`;
+    return `<button class="member ${m.role === 'leader' ? 'is-leader' : ''}" type="button" data-member="${esc(m.id)}" title="${esc(m.name)}">
+      <span class="avatar" style="background:${esc(m.color)}22;box-shadow:inset 0 0 0 1.5px ${esc(m.color)}55">
+        ${esc(m.emoji || '🙂')}<span class="presence ${status === 'online' ? '' : status}"></span>
+      </span>
+      <span class="member-meta">
+        <span class="member-name">${esc(m.name)} ${badge}</span>
+        <span class="member-role">${esc(roleText)}</span>
+      </span>
+    </button>`;
+  }).join('');
+}
+
+function renderSelects() {
+  // 사라진 사원이 필터에 남아 있으면 전체로 되돌린다
+  const all = members().map((m) => m.id);
+  if (state.ui.schedFilter !== 'all' && !all.includes(state.ui.schedFilter)) state.ui.schedFilter = 'all';
+  if (state.ui.memoFilter !== 'all' && !all.includes(state.ui.memoFilter)) state.ui.memoFilter = 'all';
+
+  const authorSel = $('#memoAuthor');
+  const keep = authorSel.value;
+  authorSel.innerHTML = members().map((m) => `<option value="${esc(m.id)}">${esc(m.emoji)} ${esc(m.name)}${m.role === 'leader' ? ' (팀장)' : ''}</option>`).join('');
+  authorSel.value = members().some((m) => m.id === keep) ? keep : 'leader';
+
+  const assigneeSel = $('#schedAssignee');
+  const keepA = assigneeSel.value;
+  assigneeSel.innerHTML = members().map((m) => `<option value="${esc(m.id)}">${esc(m.emoji)} ${esc(m.name)}</option>`).join('');
+  if (keepA && members().some((m) => m.id === keepA)) assigneeSel.value = keepA;
+
+  // 필터 칩
+  const chip = (id, label, active) => `<button class="chip ${active ? 'is-active' : ''}" type="button" data-filter-sched="${esc(id)}">${label}</button>`;
+  $('#schedFilter').innerHTML = [chip('all', '전체', state.ui.schedFilter === 'all')]
+    .concat(members().map((m) => chip(m.id, `${esc(m.emoji)} ${esc(m.name)}`, state.ui.schedFilter === m.id))).join('');
+
+  const mchip = (id, label, active) => `<button class="chip ${active ? 'is-active' : ''}" type="button" data-filter-memo="${esc(id)}">${label}</button>`;
+  $('#memoFilter').innerHTML = [mchip('all', '전체', state.ui.memoFilter === 'all')]
+    .concat(members().map((m) => mchip(m.id, `${esc(m.emoji)} ${esc(m.name)}`, state.ui.memoFilter === m.id))).join('');
+
+  // 멘션 칩
+  $('#mentionRow').innerHTML = AI_STAFF.map((m) =>
+    `<button class="chip" type="button" data-mention="${esc(m.name)}" style="border-color:${esc(m.color)}55">${esc(m.emoji)} @${esc(m.name)}</button>`
+  ).join('') + `<button class="chip" type="button" data-mention="전체">📣 전체 소집</button>`;
+}
+
+/* ---------------------------------------------------------------- 일정 */
+function filteredSchedules() {
+  const f = state.ui.schedFilter;
+  return state.schedules.filter((s) => f === 'all' || s.assignee_id === f);
+}
+function sortSchedules(list) {
+  return list.slice().sort((a, b) => (a.date + (a.time || '00:00')).localeCompare(b.date + (b.time || '00:00')));
+}
+
+function renderSchedule() {
+  $('#calendarWrap').classList.toggle('hidden', state.ui.schedView !== 'calendar');
+  $('#timelineWrap').classList.toggle('hidden', state.ui.schedView === 'calendar');
+  $$('[data-sched-view]').forEach((b) => b.classList.toggle('is-active', b.dataset.schedView === state.ui.schedView));
+  renderCalendar();
+  renderTimeline();
+}
+
+function renderCalendar() {
+  const { y, m } = state.ui.cal;
+  $('#monthLabel').textContent = `${y}년 ${m + 1}월`;
+  $('#calHead').innerHTML = WEEKDAY.map((d) => `<div>${d}</div>`).join('');
+
+  const first = new Date(y, m, 1, 12);
+  const startDow = first.getDay();
+  const daysInMonth = new Date(y, m + 1, 0, 12).getDate();
+  const daysInPrev = new Date(y, m, 0, 12).getDate();
+  const total = Math.ceil((startDow + daysInMonth) / 7) * 7;
+  const today = todayStr();
+  const list = filteredSchedules();
+
+  let html = '';
+  for (let i = 0; i < total; i++) {
+    const dayOffset = i - startDow + 1;
+    let cy = y, cm = m, cd = dayOffset, out = false;
+    if (dayOffset < 1) { out = true; cd = daysInPrev + dayOffset; cm = m - 1; if (cm < 0) { cm = 11; cy = y - 1; } }
+    else if (dayOffset > daysInMonth) { out = true; cd = dayOffset - daysInMonth; cm = m + 1; if (cm > 11) { cm = 0; cy = y + 1; } }
+    const ds = `${cy}-${pad2(cm + 1)}-${pad2(cd)}`;
+    const dow = i % 7;
+    const dayList = sortSchedules(list.filter((s) => s.date === ds));
+    const shown = dayList.slice(0, 3);
+    const cls = ['cal-cell', out ? 'out' : '', ds === today ? 'today' : '', dow === 0 ? 'sun' : '', dow === 6 ? 'sat' : ''].join(' ');
+    html += `<div class="${cls}" data-date="${ds}">
+      <span class="cal-num">${cd}</span>
+      ${shown.map((s) => `<span class="evt ${s.status === 'done' ? 'is-done' : ''}" data-evt="${esc(s.id)}"
+          style="border-left-color:${esc(s.assignee_color || '#22394a')};background:${esc(s.assignee_color || '#22394a')}18;color:${esc(s.assignee_color || '#22394a')}">
+          ${s.time ? `<span class="evt-time">${esc(s.time)}</span>` : ''}${esc(s.title)}
+        </span>`).join('')}
+      ${dayList.length > 3 ? `<span class="more-evt">+${dayList.length - 3}개 더</span>` : ''}
+    </div>`;
+  }
+  $('#calGrid').innerHTML = html;
+}
+
+function renderTimeline() {
+  const list = sortSchedules(filteredSchedules());
+  const wrap = $('#timelineWrap');
+  if (!list.length) {
+    wrap.innerHTML = `<div class="empty">아직 등록된 일정이 없어요.<br/>‘+ 일정 추가’로 첫 일정을 만들어 보세요.</div>`;
+    return;
+  }
+  const byDate = new Map();
+  list.forEach((s) => { if (!byDate.has(s.date)) byDate.set(s.date, []); byDate.get(s.date).push(s); });
+  const today = todayStr();
+  let html = '';
+  for (const [ds, items] of byDate) {
+    const isPast = ds < today;
+    html += `<div class="tl-day">
+      <div class="tl-day-head">
+        <strong>${esc(dayLabel(ds))}</strong>
+        ${ds === today ? '<span class="today-tag">오늘</span>' : (isPast ? '<em>지난 일정</em>' : '')}
+        <em>${items.length}건</em>
+      </div>
+      ${items.map((s) => `<div class="tl-item ${s.status === 'done' ? 'is-done' : ''}" data-evt="${esc(s.id)}" style="border-left-color:${esc(s.assignee_color || '#22394a')}">
+        <div class="tl-time">${s.time ? esc(s.time) : '종일'}</div>
+        <div class="tl-main">
+          <div class="tl-title">${esc(s.title)}</div>
+          <div class="tl-sub">${esc(s.assignee_emoji || '🙂')} ${esc(s.assignee_name || '미지정')} · <span class="status status-${esc(s.status)}">${esc(STATUS_LABEL[s.status] || '예정')}</span></div>
+          ${s.note ? `<div class="tl-note">${esc(s.note)}</div>` : ''}
+        </div>
+      </div>`).join('')}
+    </div>`;
+  }
+  wrap.innerHTML = html;
+}
+
+function openScheduleModal(id, presetDate) {
+  const form = $('#scheduleForm');
+  form.reset();
+  renderSelects();
+  const item = id ? state.schedules.find((s) => s.id === id) : null;
+  $('#scheduleModalTitle').textContent = item ? '일정 수정' : '일정 추가';
+  $('#schedId').value = item ? item.id : '';
+  $('#schedTitle').value = item ? item.title : '';
+  $('#schedDate').value = item ? item.date : (presetDate || todayStr());
+  $('#schedTime').value = item ? (item.time || '') : '';
+  $('#schedStatus').value = item ? item.status : 'planned';
+  const who = item ? item.assignee_id : 'leader';
+  if (members().some((m) => m.id === who)) $('#schedAssignee').value = who;
+  $('#schedNote').value = item ? (item.note || '') : '';
+  $('#btnDeleteSchedule').classList.toggle('hidden', !item);
+  openModal('scheduleModal');
+  setTimeout(() => $('#schedTitle').focus(), 60);
+}
+
+async function submitSchedule(ev) {
+  ev.preventDefault();
+  const id = $('#schedId').value;
+  const title = $('#schedTitle').value.trim();
+  if (!title) return;
+  const m = memberById($('#schedAssignee').value) || leader();
+  const patch = {
+    title,
+    date: $('#schedDate').value || todayStr(),
+    time: $('#schedTime').value || '',
+    assignee_id: m.id,
+    assignee_name: m.name,
+    assignee_emoji: m.emoji,
+    assignee_color: m.color,
+    status: $('#schedStatus').value,
+    note: $('#schedNote').value.trim()
+  };
+  if (id) await dbUpdate('schedules', id, patch);
+  else await dbInsert('schedules', { id: uid(), ...patch, created_by: 'leader', created_at: new Date().toISOString() });
+  closeModal('scheduleModal');
+  toast(id ? '일정을 수정했어요' : '일정을 추가했어요');
+}
+
+async function deleteSchedule() {
+  const id = $('#schedId').value;
+  if (!id) return;
+  if (!confirm('이 일정을 삭제할까요?')) return;
+  await dbDelete('schedules', id);
+  closeModal('scheduleModal');
+  toast('일정을 삭제했어요');
+}
+
+/* ---------------------------------------------------------------- 메모 */
+function renderMemo() {
+  const f = state.ui.memoFilter;
+  let list = state.memos.filter((m) => f === 'all' || m.author_id === f);
+  if (state.ui.hideDone) list = list.filter((m) => !m.done);
+  list = list.slice().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+
+  $('#hideDone').checked = state.ui.hideDone;
+  $$('[data-memo-kind]').forEach((b) => b.classList.toggle('is-active', b.dataset.memoKind === state.ui.memoKind));
+
+  const wrap = $('#memoList');
+  if (!list.length) {
+    wrap.innerHTML = `<div class="empty" style="grid-column:1/-1">아직 메모가 없어요. 위에서 첫 메모를 남겨 보세요.</div>`;
+    return;
+  }
+  wrap.innerHTML = list.map((m) => {
+    const isTodo = m.kind === 'todo';
+    return `<article class="memo ${m.done ? 'is-done' : ''}" style="--mc:${esc(m.author_color || '#c8bda9')}">
+      <div class="memo-head">
+        <span class="avatar" style="background:${esc(m.author_color || '#8b8175')}22;box-shadow:inset 0 0 0 1.5px ${esc(m.author_color || '#8b8175')}55">${esc(m.author_emoji || '🙂')}</span>
+        <span class="memo-who">${esc(m.author_name || '사원')}
+          ${m.author_kind === 'leader' ? '<span class="badge badge-leader">팀장</span>' : '<span class="badge badge-staff">사원</span>'}
+          ${isTodo ? '<span class="badge badge-kind">할 일</span>' : ''}
+        </span>
+        <span class="memo-time">${esc(timeAgo(m.created_at))}</span>
+      </div>
+      <div class="memo-body">${esc(m.text)}</div>
+      <div class="memo-foot">
+        ${isTodo ? `<label class="check"><input type="checkbox" data-toggle-memo="${esc(m.id)}" ${m.done ? 'checked' : ''}/> ${m.done ? '완료' : '완료 표시'}</label>` : '<span class="hint">공유 메모</span>'}
+        <button class="memo-del" type="button" data-del-memo="${esc(m.id)}">삭제</button>
+      </div>
+    </article>`;
+  }).join('');
+}
+
+async function addMemo() {
+  const text = $('#memoText').value.trim();
+  if (!text) { $('#memoText').focus(); return; }
+  const who = memberById($('#memoAuthor').value) || leader();
+  const row = {
+    id: uid(),
+    kind: state.ui.memoKind,
+    text,
+    done: false,
+    done_at: null,
+    author_id: who.id,
+    author_name: who.name,
+    author_kind: who.kind,
+    author_emoji: who.emoji,
+    author_color: who.color,
+    created_at: new Date().toISOString()
+  };
+  $('#memoText').value = '';
+  await dbInsert('memos', row);
+  toast(state.ui.memoKind === 'todo' ? '할 일을 등록했어요' : '메모를 남겼어요');
+}
+
+/* ---------------------------------------------------------------- 회의실 */
+function renderChat() {
+  const log = $('#chatLog');
+  const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  const msgs = state.messages.slice().sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+
+  let html = '';
+  if (!msgs.length) {
+    html += `<div class="msg is-system"><div class="msg-bubble">🏢 <b>합동실</b>에 오신 걸 환영합니다.<br/>
+      팀장님은 사원들에게 일을 나눠 주고, <b>@ChatGPT</b>·<b>@Claude</b>·<b>@Gemini</b>를 부르면 그 자리에서 답합니다.<br/>
+      다른 피클은 <b>🔗 연동 가이드</b>의 방법으로 이 방과 보드에 함께할 수 있어요.</div></div>`;
+  }
+  for (const msg of msgs) html += messageHTML(msg);
+  for (const id of state.typing) {
+    const m = memberById(id) || AI_STAFF.find((x) => x.id === id);
+    if (m) html += typingHTML(m);
+  }
+  log.innerHTML = html;
+
+  const sub = $('#chatSub');
+  const ready = AI_STAFF.filter((m) => hasKey(m.id)).map((m) => m.name);
+  sub.textContent = ready.length
+    ? `API 키 연결됨: ${ready.join(' · ')}${ready.length < 3 ? ' · 나머지는 데모 응답' : ''}`
+    : '키가 없으면 데모 응답으로 대화를 연습할 수 있어요';
+
+  if (nearBottom) log.scrollTop = log.scrollHeight;
+}
+
+function messageHTML(m) {
+  const isLeader = m.role === 'leader';
+  if (m.kind === 'system') {
+    return `<div class="msg is-system"><div class="msg-bubble">${esc(m.text)}</div></div>`;
+  }
+  return `<div class="msg ${isLeader ? 'is-leader' : ''}">
+    <span class="avatar" style="background:${esc(m.author_color || '#8b8175')}22;box-shadow:inset 0 0 0 1.5px ${esc(m.author_color || '#8b8175')}55">${esc(m.author_emoji || '🙂')}</span>
+    <div>
+      <div class="msg-head">
+        <span class="msg-name">${esc(m.author_name || '사원')}${isLeader ? ' <span class="badge badge-leader">팀장</span>' : ' <span class="badge badge-staff">사원</span>'}</span>
+        <span class="msg-time">${esc(clock(m.created_at))}</span>
+      </div>
+      <div class="msg-bubble">${esc(m.text)}</div>
+    </div>
+  </div>`;
+}
+function typingHTML(m) {
+  return `<div class="msg typing">
+    <span class="avatar" style="background:${esc(m.color || '#8b8175')}22;box-shadow:inset 0 0 0 1.5px ${esc(m.color || '#8b8175')}55">${esc(m.emoji || '🙂')}</span>
+    <div class="msg-bubble"><span class="dots"><span></span><span></span><span></span></span> ${esc(m.name)} 입력 중…</div>
+  </div>`;
+}
+
+async function postMessage({ text, author, kind }) {
+  const m = author || leader();
+  const row = {
+    id: uid(),
+    text,
+    author_id: m.id,
+    author_name: m.name,
+    author_kind: m.kind,
+    author_emoji: m.emoji,
+    author_color: m.color,
+    role: m.role === 'leader' ? 'leader' : 'staff',
+    kind: kind || 'chat',
+    created_at: new Date().toISOString()
+  };
+  await dbInsert('messages', row);
+  return row;
+}
+
+function detectMentions(text) {
+  const t = text.toLowerCase();
+  const ids = [];
+  if (/@\s*(chatgpt|챗gpt|챗지피티|gpt)/i.test(t)) ids.push('ai-chatgpt');
+  if (/@\s*(claude|클로드)/i.test(t)) ids.push('ai-claude');
+  if (/@\s*(gemini|제미나이)/i.test(t)) ids.push('ai-gemini');
+  return ids;
+}
+
+async function sendChat(rawText) {
+  const text = (rawText ?? $('#chatInput').value).trim();
+  if (!text) return;
+  $('#chatInput').value = '';
+  autoGrow($('#chatInput'));
+  const targets = detectMentions(text);
+  await postMessage({ text, author: leader() });
+  if (targets.length) invokeStaff(targets, text);
+}
+
+async function summonAll() {
+  const box = $('#chatInput');
+  const typed = box.value.trim();
+  const text = typed || '📣 전체 소집합니다. 각자 담당 관점에서 지금 보드 기준으로 확인할 일과 제안을 한 번씩 말해 주세요.';
+  box.value = '';
+  autoGrow(box);
+  await postMessage({ text, author: leader() });
+  invokeStaff(AI_STAFF.map((m) => m.id), text);
+}
+
+function boardSummary() {
+  const today = todayStr();
+  const todayList = sortSchedules(schedulesOn(today));
+  const open = openTodos();
+  const upcoming = sortSchedules(state.schedules.filter((s) => s.date >= today)).slice(0, 6);
+  const fmt = (s) => `- ${s.date} ${s.time || '종일'} · ${s.title} · 담당 ${s.assignee_name || '미지정'} · ${STATUS_LABEL[s.status] || '예정'}`;
+  return [
+    `오늘(${dayLabel(today)}) 일정: ${todayList.length ? '\n' + todayList.map(fmt).join('\n') : '없음'}`,
+    `미완료 할 일: ${open.length ? '\n' + open.slice(0, 8).map((m) => `- [${m.author_name}] ${m.text}`).join('\n') : '없음'}`,
+    `다가오는 일정: ${upcoming.length ? '\n' + upcoming.map(fmt).join('\n') : '없음'}`
+  ].join('\n');
+}
+
+function recentTranscript(limit = 12) {
+  return state.messages.slice(-limit).map((m) => `${m.author_name}: ${m.text}`).join('\n') || '(아직 대화 없음)';
+}
+
+async function invokeStaff(ids, requestText) {
+  const text = requestText || (state.messages.filter((m) => m.role === 'leader').slice(-1)[0] || {}).text || '';
+  for (const id of ids) {
+    if (state.typing.has(id)) continue;
+    state.typing.add(id);
+    renderChat();
+    callOne(id, text); // 병렬 실행
+  }
+}
+
+async function callOne(id, requestText) {
+  const staff = (memberById(id) || AI_STAFF.find((m) => m.id === id));
+  if (!staff) { state.typing.delete(id); renderChat(); return; }
+  const cfg = AI_CFG[id];
+  const key = (state.settings[cfg.keyField] || '').trim();
+  try {
+    let reply;
+    if (!key) {
+      await sleep(600 + Math.random() * 700);
+      reply = demoReply(staff);
+    } else {
+      reply = await callProvider(id, requestText);
+    }
+    if (!reply) reply = '(빈 응답을 받았어요. 모델 이름이나 키를 확인해 주세요.)';
+    await postMessage({ text: reply, author: staff });
+  } catch (e) {
+    await postMessage({
+      text: `⚠️ 응답을 가져오지 못했어요: ${String(e.message || e).slice(0, 260)}\n(⚙️ 설정에서 키와 모델 이름을 확인해 주세요)`,
+      author: staff
+    });
+  } finally {
+    state.typing.delete(id);
+    renderChat();
+  }
+}
+
+function demoReply(staff) {
+  const today = todayStr();
+  const todayList = schedulesOn(today);
+  const open = openTodos();
+  const doing = todayList.filter((s) => s.status === 'doing').length;
+  const tail = open.length
+    ? `먼저 끝낼 일은 ${open.slice(0, 3).map((m) => `‘${m.text.slice(0, 24)}${m.text.length > 24 ? '…' : ''}’`).join(', ')}입니다.`
+    : '지금은 밀린 할 일이 없어서 새 일정을 잡기 좋은 상태입니다.';
+  return `⚠️ ${staff.name} API 키가 아직 없어서 데모 응답이에요. ⚙️ 설정 → AI 사원 API 키에 ${cfgProvider(staff.id)} 키를 넣으면 실제로 답합니다.\n\n[보드 확인] 오늘 일정 ${todayList.length}건(진행 중 ${doing}건), 미완료 할 일 ${open.length}건입니다. ${tail}\n\n키를 넣은 뒤 다시 불러 주시면 일정 정리·우선순위 제안까지 맡아서 하겠습니다.`;
+}
+function cfgProvider(id) { const c = AI_STAFF.find((m) => m.id === id); return c ? c.provider : ''; }
+
+function buildPrompt(staff, requestText) {
+  const sys = `당신은 한국 오피스 팀 '합동실'의 사원 ${staff.name}입니다. 팀장은 ${state.settings.leaderName || '김동환'}님입니다.
+팀장에게 보고하듯 간결하고 실무적인 한국어로 답하세요. 3~7문장 또는 짧은 불릿. 인사말·자기소개는 생략하고 바로 본론. 모르는 내용은 추측하지 말고 확인이 필요하다고 말하세요.`;
+  const user = `[공유 보드 현황]\n${boardSummary()}\n\n[최근 회의실 대화]\n${recentTranscript(12)}\n\n[팀장의 요청]\n${requestText}`;
+  return { sys, user };
+}
+
+async function callProvider(id, requestText) {
+  const cfg = AI_CFG[id];
+  const staff = memberById(id) || AI_STAFF.find((m) => m.id === id);
+  const model = (state.settings[cfg.modelField] || '').trim() || cfg.model;
+  const { sys, user } = buildPrompt(staff, requestText);
+
+  if (id === 'ai-chatgpt') {
+    const key = state.settings.openaiKey.trim();
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
+        temperature: 0.7
+      })
+    });
+    if (!res.ok) throw new Error('OpenAI ' + res.status + ' ' + (await res.text()).slice(0, 200));
+    const j = await res.json();
+    return (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content || '').trim();
+  }
+
+  if (id === 'ai-claude') {
+    const key = state.settings.anthropicKey.trim();
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': key,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true'
+      },
+      body: JSON.stringify({ model, max_tokens: 800, system: sys, messages: [{ role: 'user', content: user }] })
+    });
+    if (!res.ok) throw new Error('Anthropic ' + res.status + ' ' + (await res.text()).slice(0, 200));
+    const j = await res.json();
+    return (j.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+  }
+
+  if (id === 'ai-gemini') {
+    const key = state.settings.googleKey.trim();
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        system_instruction: { parts: [{ text: sys }] },
+        contents: [{ role: 'user', parts: [{ text: user }] }],
+        generationConfig: { temperature: 0.7, maxOutputTokens: 800 }
+      })
+    });
+    if (!res.ok) throw new Error('Google ' + res.status + ' ' + (await res.text()).slice(0, 200));
+    const j = await res.json();
+    const cand = (j.candidates || [])[0];
+    return ((cand && cand.content && cand.content.parts) || []).map((p) => p.text || '').join('').trim();
+  }
+  return '';
+}
+
+/* ---------------------------------------------------------------- 모달 */
+function openModal(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.hidden = false;
+  document.body.style.overflow = 'hidden';
+}
+function closeModal(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.hidden = true;
+  if (!$$('.modal:not([hidden])').length) document.body.style.overflow = '';
+}
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+/* ---------------------------------------------------------------- 설정 */
+function openSettings() {
+  $('#setLeaderName').value = state.settings.leaderName || '';
+  $('#setOpenaiKey').value = state.settings.openaiKey || '';
+  $('#setOpenaiModel').value = state.settings.openaiModel || '';
+  $('#setAnthropicKey').value = state.settings.anthropicKey || '';
+  $('#setAnthropicModel').value = state.settings.anthropicModel || '';
+  $('#setGoogleKey').value = state.settings.googleKey || '';
+  $('#setGoogleModel').value = state.settings.googleModel || '';
+  $('#setSbUrl').value = state.settings.sbUrl || '';
+  $('#setSbKey').value = state.settings.sbKey || '';
+  setSbStatus(state.sb.on ? 'ok' : '', state.sb.on ? '연결됨' : '아직 연결되지 않았어요.');
+  renderPickleList();
+  openModal('settingsModal');
+}
+
+function renderPickleList() {
+  const wrap = $('#pickleList');
+  if (!state.pickles.length) {
+    wrap.innerHTML = '<p class="note">아직 초대한 피클이 없어요. 아래에서 이름을 추가해 보세요.</p>';
+    return;
+  }
+  wrap.innerHTML = state.pickles.map((p) => `<div class="pickle-row">
+    <span class="emoji">${esc(p.emoji || '🧩')}</span><span>${esc(p.name)}</span>
+    <button class="rm" type="button" data-del-pickle="${esc(p.id)}">내보내기</button>
+  </div>`).join('');
+}
+
+async function saveSettingsFromForm() {
+  const prevSb = JSON.stringify([state.settings.sbUrl, state.settings.sbKey]);
+  state.settings.leaderName = $('#setLeaderName').value.trim() || '김동환';
+  state.settings.openaiKey = $('#setOpenaiKey').value.trim();
+  state.settings.openaiModel = $('#setOpenaiModel').value.trim();
+  state.settings.anthropicKey = $('#setAnthropicKey').value.trim();
+  state.settings.anthropicModel = $('#setAnthropicModel').value.trim();
+  state.settings.googleKey = $('#setGoogleKey').value.trim();
+  state.settings.googleModel = $('#setGoogleModel').value.trim();
+  state.settings.sbUrl = $('#setSbUrl').value.trim();
+  state.settings.sbKey = $('#setSbKey').value.trim();
+  saveSettings();
+
+  const nowSb = JSON.stringify([state.settings.sbUrl, state.settings.sbKey]);
+  if (nowSb !== prevSb) {
+    if (state.settings.sbUrl && state.settings.sbKey) await connectSupabase();
+    else disconnectSupabase();
+  }
+  renderAll();
+  if (state.sb.on) pushMembers();
+  closeModal('settingsModal');
+  toast('설정을 저장했어요');
+}
+
+function setSbStatus(kind, text) {
+  const el = $('#sbStatus');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'status-line' + (kind ? ' ' + kind : '');
+}
+
+/* ---------------------------------------------------------------- 가이드 */
+const SCHEMA_SQL = `-- 합동실 · Supabase 스키마 (SQL Editor 에 붙여넣고 Run)
+create extension if not exists pgcrypto;
+
+create table if not exists public.members (
+  id text primary key default gen_random_uuid()::text,
+  name text not null,
+  role text not null default 'staff',       -- leader | staff
+  kind text not null default 'pickle',      -- leader | pickle | chatgpt | claude | gemini
+  emoji text default '🧩',
+  color text default '#7c5cff',
+  status text default 'ready',              -- online | ready | off
+  created_at timestamptz default now()
+);
+
+create table if not exists public.memos (
+  id text primary key default gen_random_uuid()::text,
+  kind text not null default 'memo',        -- memo | todo
+  text text not null,
+  done boolean default false,
+  done_at timestamptz,
+  author_id text,
+  author_name text,
+  author_kind text,
+  author_emoji text,
+  author_color text,
+  created_at timestamptz default now()
+);
+
+create table if not exists public.schedules (
+  id text primary key default gen_random_uuid()::text,
+  title text not null,
+  date date not null,
+  time text default '',
+  assignee_id text,
+  assignee_name text,
+  assignee_emoji text,
+  assignee_color text,
+  status text default 'planned',            -- planned | doing | done
+  note text default '',
+  created_by text,
+  created_at timestamptz default now()
+);
+
+create table if not exists public.messages (
+  id text primary key default gen_random_uuid()::text,
+  text text not null,
+  author_id text,
+  author_name text,
+  author_kind text,
+  author_emoji text,
+  author_color text,
+  role text default 'staff',                -- leader | staff
+  kind text default 'chat',                 -- chat | system
+  created_at timestamptz default now()
+);
+
+-- 공개(anon) 접근 허용: 팀 내부용 보드 전제.
+-- 불특정 공개를 막으려면 아래 정책을 지우고 Supabase Auth 로 좁히세요.
+alter table public.members   enable row level security;
+alter table public.memos     enable row level security;
+alter table public.schedules enable row level security;
+alter table public.messages  enable row level security;
+
+drop policy if exists joint_office_all on public.members;
+drop policy if exists joint_office_all on public.memos;
+drop policy if exists joint_office_all on public.schedules;
+drop policy if exists joint_office_all on public.messages;
+
+create policy joint_office_all on public.members   for all to anon using (true) with check (true);
+create policy joint_office_all on public.memos     for all to anon using (true) with check (true);
+create policy joint_office_all on public.schedules for all to anon using (true) with check (true);
+create policy joint_office_all on public.messages  for all to anon using (true) with check (true);
+
+create index if not exists schedules_date_idx on public.schedules (date);
+create index if not exists memos_created_idx on public.memos (created_at desc);
+create index if not exists messages_created_idx on public.messages (created_at);`;
+
+function appUrl() { return location.href.split('#')[0]; }
+
+function inviteText() {
+  const url = state.settings.sbUrl || '(설정에서 Supabase를 먼저 연결해 주세요)';
+  const key = state.settings.sbKey ? '(설정에 입력한 anon key)' : '(anon key)';
+  return `[합동실 초대]
+• 앱 주소: ${appUrl()}
+• 공유 저장소: ${url}
+• anon key: ${key}
+
+[테이블]
+• memos      공유 메모·할 일   (kind: memo|todo, text, done, author_name, author_kind)
+• schedules  일정             (title, date 'YYYY-MM-DD', time 'HH:MM', assignee_name, assignee_id, status planned|doing|done, note)
+• messages   회의실 대화       (text, author_name, author_kind, role leader|staff, created_at)
+• members    사원 명부         (id, name, role, kind, emoji, color, status)
+
+[요청 예시]
+GET  ${url}/rest/v1/schedules?select=*&order=date.asc&limit=50
+POST ${url}/rest/v1/memos
+헤더: apikey: <anon key> / Authorization: Bearer <anon key> / Content-Type: application/json
+
+본문 예시
+{"kind":"memo","text":"금요일 보고 자료 초안 공유합니다","author_id":"my-pickle","author_name":"다온","author_kind":"pickle","author_emoji":"🧩","author_color":"#0ea5e9"}`;
+}
+
+function invitePrompt() {
+  return `You are a staff member (junior assistant) of a Korean office team called "합동실" (Joint Office).
+Your boss is the team leader. You share a board with the team through a Supabase REST API.
+
+Base URL: ${state.settings.sbUrl || '<SUPABASE_URL>'}
+Headers for every request:
+  apikey: <ANON_KEY>
+  Authorization: Bearer <ANON_KEY>
+  Content-Type: application/json
+
+Read the board:
+  GET /rest/v1/memos?select=*&order=created_at.desc&limit=30
+  GET /rest/v1/schedules?select=*&order=date.asc&limit=30
+  GET /rest/v1/messages?select=*&order=created_at.asc&limit=30
+
+Write:
+  POST /rest/v1/memos
+  Body: {"kind":"memo","text":"...","author_id":"<your-id>","author_name":"<your name>","author_kind":"pickle","author_emoji":"🧩","author_color":"#0ea5e9"}
+
+  POST /rest/v1/schedules
+  Body: {"title":"...","date":"YYYY-MM-DD","time":"HH:MM","assignee_id":"<id>","assignee_name":"<name>","status":"planned","note":"..."}
+
+Rules:
+- Always tag yourself with your own author_name / author_kind so the team knows who wrote it.
+- Keep memos short and actionable. Do not delete or overwrite other people's rows.
+- Reply to the team in Korean unless asked otherwise.`;
+}
+
+function refreshGuide() {
+  $('#schemaCode').textContent = SCHEMA_SQL;
+  $('#inviteCode').textContent = inviteText();
+  const url = (state.settings.sbUrl || 'https://YOUR-PROJECT.supabase.co').replace(/\/+$/, '');
+  $('#apiSchedules').textContent = `// 오늘 이후 일정 읽기
+const res = await fetch("${url}/rest/v1/schedules?select=*&date=gte.${todayStr()}&order=date.asc", {
+  headers: { apikey: "ANON_KEY", Authorization: "Bearer ANON_KEY" }
+});
+const schedules = await res.json();`;
+
+  $('#apiMemos').textContent = `// 공유 메모(할 일) 추가
+await fetch("${url}/rest/v1/memos", {
+  method: "POST",
+  headers: {
+    apikey: "ANON_KEY",
+    Authorization: "Bearer ANON_KEY",
+    "Content-Type": "application/json",
+    Prefer: "return=minimal"
+  },
+  body: JSON.stringify([{
+    kind: "todo",
+    text: "금요일 보고 자료 정리",
+    author_id: "my-pickle",
+    author_name: "다온",
+    author_kind: "pickle",
+    author_emoji: "🧩",
+    author_color: "#0ea5e9"
+  }])
+});`;
+
+  $('#apiPatch').textContent = `// 할 일 완료 처리
+await fetch("${url}/rest/v1/memos?id=eq.MEMO_ID", {
+  method: "PATCH",
+  headers: {
+    apikey: "ANON_KEY",
+    Authorization: "Bearer ANON_KEY",
+    "Content-Type": "application/json"
+  },
+  body: JSON.stringify({ done: true, done_at: new Date().toISOString() })
+});`;
+}
+
+async function copyText(text, okMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(okMsg || '복사했어요');
+  } catch (e) {
+    // 클립보드 권한이 없을 때: 임시 텍스트영역으로 대체
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); toast(okMsg || '복사했어요'); }
+    catch (err) { toast('복사하지 못했어요. 직접 선택해 주세요'); }
+    ta.remove();
+  }
+}
+
+/* ---------------------------------------------------------------- 데이터 이동 */
+function exportJSON() {
+  const data = {
+    app: '합동실', version: 1, exported_at: new Date().toISOString(),
+    settings: { leaderName: state.settings.leaderName },
+    memos: state.memos, schedules: state.schedules, messages: state.messages, pickles: state.pickles
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `합동실-백업-${todayStr()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
+async function importJSON(file) {
+  const text = await file.text();
+  const data = JSON.parse(text);
+  if (!confirm('지금 보드 내용을 가져온 파일로 바꿀까요? (현재 내용은 덮어써집니다)')) return;
+  if (Array.isArray(data.memos)) state.memos = data.memos;
+  if (Array.isArray(data.schedules)) state.schedules = data.schedules;
+  if (Array.isArray(data.messages)) state.messages = data.messages;
+  if (Array.isArray(data.pickles) && data.pickles.length) state.pickles = data.pickles;
+  if (data.settings && data.settings.leaderName) state.settings.leaderName = data.settings.leaderName;
+  saveLocal(); saveSettings(); renderAll();
+  toast('가져왔어요');
+}
+
+/* ---------------------------------------------------------------- 이벤트 */
+function autoGrow(el) {
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 120) + 'px';
+}
+
+function switchView(view) {
+  state.ui.view = view;
+  $$('.tab').forEach((t) => t.classList.toggle('is-active', t.dataset.view === view));
+  $$('.view').forEach((v) => v.classList.toggle('is-active', v.id === 'view-' + view));
+}
+
+function bindEvents() {
+  // 탭
+  $$('.tab').forEach((t) => t.addEventListener('click', () => switchView(t.dataset.view)));
+
+  // 명부 클릭 → 회의실에서 부르기
+  $('#membersStrip').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-member]');
+    if (!btn) return;
+    const m = memberById(btn.dataset.member);
+    if (!m) return;
+    switchView('chat');
+    const input = $('#chatInput');
+    if (m.role === 'leader') { input.focus(); return; }
+    if (AI_CFG[m.id]) {
+      input.value = `@${m.name} ` + input.value;
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    } else {
+      toast(`${m.name}은(는) Pickle 쪽에서 이 보드를 함께 쓰는 사원이에요`);
+    }
+  });
+
+  // 일정 화면
+  $('#btnPrevMonth').addEventListener('click', () => {
+    state.ui.cal.m -= 1;
+    if (state.ui.cal.m < 0) { state.ui.cal.m = 11; state.ui.cal.y -= 1; }
+    renderCalendar();
+  });
+  $('#btnNextMonth').addEventListener('click', () => {
+    state.ui.cal.m += 1;
+    if (state.ui.cal.m > 11) { state.ui.cal.m = 0; state.ui.cal.y += 1; }
+    renderCalendar();
+  });
+  $('#btnTodayMonth').addEventListener('click', () => {
+    const now = new Date();
+    state.ui.cal = { y: now.getFullYear(), m: now.getMonth() };
+    renderCalendar();
+  });
+  $$('[data-sched-view]').forEach((b) => b.addEventListener('click', () => {
+    state.ui.schedView = b.dataset.schedView;
+    renderSchedule();
+  }));
+  $('#btnAddSchedule').addEventListener('click', () => openScheduleModal(null));
+  $('#schedFilter').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-filter-sched]');
+    if (!b) return;
+    state.ui.schedFilter = b.dataset.filterSched;
+    renderSelects(); renderSchedule();
+  });
+  $('#calGrid').addEventListener('click', (e) => {
+    const evt = e.target.closest('[data-evt]');
+    if (evt) { openScheduleModal(evt.dataset.evt); return; }
+    const cell = e.target.closest('[data-date]');
+    if (cell) openScheduleModal(null, cell.dataset.date);
+  });
+  $('#timelineWrap').addEventListener('click', (e) => {
+    const item = e.target.closest('[data-evt]');
+    if (item) openScheduleModal(item.dataset.evt);
+  });
+  $('#scheduleForm').addEventListener('submit', submitSchedule);
+  $('#btnDeleteSchedule').addEventListener('click', deleteSchedule);
+
+  // 메모
+  $$('[data-memo-kind]').forEach((b) => b.addEventListener('click', () => {
+    state.ui.memoKind = b.dataset.memoKind;
+    renderMemo();
+  }));
+  $('#btnAddMemo').addEventListener('click', addMemo);
+  $('#memoText').addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); addMemo(); }
+  });
+  $('#memoFilter').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-filter-memo]');
+    if (!b) return;
+    state.ui.memoFilter = b.dataset.filterMemo;
+    renderMemo(); renderSelects();
+  });
+  $('#hideDone').addEventListener('change', (e) => { state.ui.hideDone = e.target.checked; renderMemo(); });
+  $('#memoList').addEventListener('click', async (e) => {
+    const del = e.target.closest('[data-del-memo]');
+    if (del) {
+      const item = state.memos.find((m) => m.id === del.dataset.delMemo);
+      if (item && confirm('이 글을 삭제할까요?')) {
+        await dbDelete('memos', item.id);
+        toast('삭제했어요');
+      }
+      return;
+    }
+  });
+  $('#memoList').addEventListener('change', async (e) => {
+    const cb = e.target.closest('[data-toggle-memo]');
+    if (!cb) return;
+    const done = cb.checked;
+    await dbUpdate('memos', cb.dataset.toggleMemo, { done, done_at: done ? new Date().toISOString() : null });
+  });
+
+  // 회의실
+  $('#btnSendChat').addEventListener('click', () => sendChat());
+  $('#chatInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
+  });
+  $('#chatInput').addEventListener('input', (e) => autoGrow(e.target));
+  $('#btnSummonAll').addEventListener('click', summonAll);
+  $('#mentionRow').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-mention]');
+    if (!b) return;
+    if (b.dataset.mention === '전체') { summonAll(); return; }
+    const input = $('#chatInput');
+    const token = `@${b.dataset.mention} `;
+    if (!input.value.includes(token)) input.value = token + input.value;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  });
+
+  // 설정
+  $('#btnSettings').addEventListener('click', openSettings);
+  $('#btnSaveSettings').addEventListener('click', saveSettingsFromForm);
+  $('#btnAddPickle').addEventListener('click', () => {
+    const name = $('#newPickleName').value.trim();
+    if (!name) { $('#newPickleName').focus(); return; }
+    const emoji = $('#newPickleEmoji').value.trim() || '🧩';
+    const palette = ['#7c5cff', '#0ea5e9', '#ec4899', '#14b8a6', '#f59e0b', '#8b5cf6'];
+    state.pickles.push({
+      id: 'pickle-' + uid().slice(0, 8), name, role: 'staff', kind: 'pickle',
+      emoji, color: palette[state.pickles.length % palette.length], status: 'ready'
+    });
+    $('#newPickleName').value = ''; $('#newPickleEmoji').value = '';
+    saveLocal(); renderPickleList(); renderAll();
+    toast(name + ' 사원을 명부에 추가했어요');
+  });
+  $('#pickleList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-del-pickle]');
+    if (!b) return;
+    const p = state.pickles.find((x) => x.id === b.dataset.delPickle);
+    if (!p) return;
+    if (!confirm(`${p.name}을(를) 명부에서 내보낼까요? (남긴 글은 그대로 남아요)`)) return;
+    state.pickles = state.pickles.filter((x) => x.id !== p.id);
+    saveLocal(); renderPickleList(); renderAll();
+    toast('명부에서 내보냈어요');
+  });
+  $('#btnTestSb').addEventListener('click', async () => {
+    const prev = { url: state.settings.sbUrl, key: state.settings.sbKey };
+    state.settings.sbUrl = $('#setSbUrl').value.trim();
+    state.settings.sbKey = $('#setSbKey').value.trim();
+    if (!state.settings.sbUrl || !state.settings.sbKey) {
+      setSbStatus('bad', 'URL과 anon key를 먼저 입력해 주세요.');
+      state.settings.sbUrl = prev.url; state.settings.sbKey = prev.key;
+      return;
+    }
+    setSbStatus('', '연결 확인 중…');
+    const ok = await connectSupabase({ silent: true });
+    if (!ok) { state.settings.sbUrl = prev.url; state.settings.sbKey = prev.key; }
+  });
+  $('#btnCopySchema').addEventListener('click', () => copyText(SCHEMA_SQL, 'schema.sql을 복사했어요'));
+  $('#btnOpenGuide').addEventListener('click', () => { closeModal('settingsModal'); openGuide(); });
+  $('#btnExport').addEventListener('click', exportJSON);
+  $('#btnImport').addEventListener('click', () => $('#importFile').click());
+  $('#importFile').addEventListener('change', async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) { try { await importJSON(f); } catch (err) { toast('파일을 읽지 못했어요'); } }
+    e.target.value = '';
+  });
+
+  // 가이드
+  $('#btnGuide').addEventListener('click', openGuide);
+  $$('[data-guide]').forEach((b) => b.addEventListener('click', () => {
+    $$('[data-guide]').forEach((x) => x.classList.toggle('is-active', x === b));
+    $$('[data-pane]').forEach((p) => p.classList.toggle('is-active', p.dataset.pane === b.dataset.guide));
+  }));
+  $('#btnCopySchema2').addEventListener('click', () => copyText(SCHEMA_SQL, 'schema.sql을 복사했어요'));
+  $('#btnCopyInvite').addEventListener('click', () => copyText(inviteText(), '초대 정보를 복사했어요'));
+  $('#btnCopyInvitePrompt').addEventListener('click', () => copyText(invitePrompt(), '연동 요청 프롬프트를 복사했어요'));
+  $$('[data-copy-target]').forEach((b) => b.addEventListener('click', () => {
+    const el = document.getElementById(b.dataset.copyTarget);
+    copyText(el ? el.textContent : '', '복사했어요');
+  }));
+
+  // 모달 공통
+  document.addEventListener('click', (e) => {
+    const close = e.target.closest('[data-close]');
+    if (close) closeModal(close.dataset.close);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') $$('.modal:not([hidden])').forEach((m) => closeModal(m.id));
+  });
+
+  window.addEventListener('beforeunload', () => { if (state.sb.on) { /* 마지막 상태는 이미 저장됨 */ } });
+}
+
+function openGuide() {
+  refreshGuide();
+  openModal('guideModal');
+}
+
+/* ---------------------------------------------------------------- 시작 */
+function init() {
+  loadLocal();
+  const now = new Date();
+  state.ui.cal = { y: now.getFullYear(), m: now.getMonth() };
+  bindEvents();
+  renderAll();
+  refreshGuide();
+  if (state.settings.sbUrl && state.settings.sbKey) connectSupabase({ silent: true });
+  else setSbStatus('', '아직 연결되지 않았어요.');
+}
+
+document.addEventListener('DOMContentLoaded', init);
