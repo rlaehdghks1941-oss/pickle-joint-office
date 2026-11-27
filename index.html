@@ -278,10 +278,11 @@
       </div>
 
       <div class="guide-pane is-active" data-pane="setup">
+        <p class="note">합동실 전용 Supabase 는 <b>이미 만들어져 있고 앱에 연결돼 있어요.</b> 아래는 다른 보드로 옮기거나 새로 만들 때 쓰는 순서입니다.</p>
         <ol class="steps">
           <li><b>supabase.com</b> 에서 무료 프로젝트를 하나 만듭니다.</li>
           <li>왼쪽 메뉴 <b>SQL Editor</b> 에 아래 스키마를 붙여넣고 <b>Run</b>.</li>
-          <li><b>Project Settings → API</b> 에서 <b>Project URL</b> 과 <b>anon public key</b> 를 복사합니다.</li>
+          <li><b>Project Settings → API Keys</b> 에서 <b>Project URL</b> 과 <b>publishable(anon) key</b> 를 복사합니다.</li>
           <li>이 앱의 <b>⚙️ 설정 → Supabase 공유 저장</b> 에 붙여넣고 저장하면 끝!</li>
         </ol>
         <div class="code-head">
@@ -292,7 +293,7 @@
       </div>
 
       <div class="guide-pane" data-pane="invite">
-        <p class="note">다른 피클이나 커스텀 GPT에게 아래 내용을 알려주면, 같은 보드에 일정·메모를 남기고 읽을 수 있어요. (Supabase를 먼저 연결해 주세요.)</p>
+        <p class="note">다른 피클이나 커스텀 GPT에게 아래 내용을 알려주면, 같은 보드에 일정·메모를 남기고 읽을 수 있어요. (아래 주소·키는 현재 연결된 공용 보드 기준입니다.)</p>
         <div class="code-head">
           <strong>초대 정보</strong>
           <button class="btn btn-tiny btn-ghost" id="btnCopyInvite" type="button">복사</button>
@@ -305,7 +306,7 @@
       </div>
 
       <div class="guide-pane" data-pane="api">
-        <p class="note">모든 요청에 <code>apikey</code> 와 <code>Authorization: Bearer &lt;anon key&gt;</code> 헤더가 필요합니다.</p>
+        <p class="note">모든 요청에 <code>apikey</code> 와 <code>Authorization: Bearer &lt;publishable(anon) key&gt;</code> 헤더가 필요합니다.</p>
         <div class="code-head"><strong>일정 읽기</strong><button class="btn btn-tiny btn-ghost" data-copy-target="apiSchedules" type="button">복사</button></div>
         <pre class="code" id="apiSchedules"></pre>
         <div class="code-head"><strong>메모(할 일) 추가</strong><button class="btn btn-tiny btn-ghost" data-copy-target="apiMemos" type="button">복사</button></div>
