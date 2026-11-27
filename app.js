@@ -307,7 +307,7 @@ function renderStats() {
   const open = openTodos();
   const doing = todaySched.filter((s) => s.status === 'doing').length;
   const items = [
-    { b: `${todaySched.length}건`, s: `오늘(${dayLabel(today)}) 일정`, cls: doing ? 'is-warn' : '' },
+    { b: `${todaySched.length}건`, s: `오늘 · ${dayLabel(today)}`, cls: doing ? 'is-warn' : '' },
     { b: `${open.length}개`, s: '미완료 할 일', cls: open.length ? 'is-warn' : 'is-ok' },
     { b: `${state.schedules.length}건`, s: '전체 등록 일정', cls: '' },
     { b: `${members().length}명`, s: '함께하는 사원', cls: '' }
@@ -478,7 +478,7 @@ async function submitSchedule(ev) {
   ev.preventDefault();
   const id = $('#schedId').value;
   const title = $('#schedTitle').value.trim();
-  if (!title) return;
+  if (!title) { toast('일정 제목을 입력해 주세요'); $('#schedTitle').focus(); return; }
   const m = memberById($('#schedAssignee').value) || leader();
   const patch = {
     title,
