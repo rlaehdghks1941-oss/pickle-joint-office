@@ -822,9 +822,23 @@ function summonTargets() {
 
 /* ---------------------------------------------------------------- 합동 토론 */
 // 사원들이 한 명씩 이어 말하는 릴레이 토론.
+// 2026-11-28 개편: 항목 나열 보고서가 아니라, 회의실에서 동료끼리 주고받는 대화(티키타카)로 바꿨다.
 // 앞사람의 답변이 곧바로 방에 올라가고(실시간), 다음 사원의 프롬프트에는 그 답까지 포함된
 // 최신 대화가 들어간다. 무료 한도(429)를 피하려고 사원 사이에 잠깐 쉬며 순서대로 부른다.
 const discussion = { running: false, stop: false, topic: '' };
+
+// 발언 순서 짜기
+//  1명   : 그 사원이 한 번에 마무리까지
+//  2~3명 : 1라운드(모두 한 번씩) → 첫 발언자가 한 번 더 짧게 마무리 = 1.5라운드 (진짜 주고받는 느낌)
+//  4명~  : 1라운드, 마지막 발언자가 대화체로 마무리 + 짧은 📋 정리
+function talkPlan(targets) {
+  const n = targets.length;
+  if (!n) return [];
+  if (n === 1) return [{ id: targets[0], round: 1, order: 1, wrap: true }];
+  const turns = targets.map((id, i) => ({ id, round: 1, order: i + 1, wrap: n > 3 && i === n - 1 }));
+  if (n <= 3) turns.push({ id: targets[0], round: 2, order: n + 1, wrap: true });
+  return turns;
+}
 
 function updateDiscussButton() {
   const btn = $('#btnDiscuss');
@@ -866,24 +880,35 @@ async function startDiscussion() {
   discussion.topic = topic;
   updateDiscussButton();
 
-  const names = targets.map((id) => (memberById(id) || AI_STAFF.find((m) => m.id === id) || {}).name).filter(Boolean).join(' → ');
+  const names = targets.map((id) => (memberById(id) || AI_STAFF.find((m) => m.id === id) || {}).name).filter(Boolean);
+  const plan = talkPlan(targets);
+  const how = targets.length === 1
+    ? '한 명이 바로 정리'
+    : targets.length >= 4
+      ? '1라운드 · 마지막 사원이 마무리'
+      : `1.5라운드 · ${names[0]} 님이 마무리`;
+  const orderText = targets.length > 1 && targets.length <= 3
+    ? `${names.join(' → ')} → ${names[0]}(마무리)`
+    : names.join(' → ');
   await postMessage({
-    text: `🤝 합동 토론을 시작합니다.\n주제: ${topic}\n발언 순서: ${names}`,
+    text: `🤝 합동 토론을 시작합니다.\n주제: ${topic}\n발언 순서: ${orderText}\n방식: ${how}`,
     author: leader(), kind: 'system'
   });
 
   let spoke = 0;
-  for (let i = 0; i < targets.length; i++) {
+  const spoken = []; // 지금까지 발언한 사원 이름(순서대로) — 다음 사원의 프롬프트에 들어간다
+  for (let t = 0; t < plan.length; t++) {
     if (discussion.stop) break;
-    const id = targets[i];
-    const staff = memberById(id) || AI_STAFF.find((m) => m.id === id);
+    const turn = plan[t];
+    const staff = memberById(turn.id) || AI_STAFF.find((m) => m.id === turn.id);
     if (!staff) continue;
-    state.typing.add(id);
+    state.typing.add(staff.id);
     renderChat();
     try {
       // 앞사람이 남긴 답변이 이미 방에 올라와 있으므로, 이 시점의 최신 대화가 프롬프트에 들어간다
-      const reply = await discussOne(id, topic, i, targets.length);
+      const reply = await discussOne(staff.id, topic, turn, { names, spoken: spoken.slice(), total: plan.length });
       await postMessage({ text: reply || '(빈 응답을 받았어요)', author: staff });
+      spoken.push(staff.name);
       spoke++;
     } catch (e) {
       await postMessage({
@@ -891,10 +916,10 @@ async function startDiscussion() {
         author: staff
       });
     } finally {
-      state.typing.delete(id);
+      state.typing.delete(staff.id);
       renderChat();
     }
-    if (i < targets.length - 1 && !discussion.stop) await sleep(600);
+    if (t < plan.length - 1 && !discussion.stop) await sleep(600);
   }
 
   const stopped = discussion.stop;
@@ -903,51 +928,82 @@ async function startDiscussion() {
   updateDiscussButton();
   await postMessage({
     text: stopped
-      ? `⏹ 합동 토론을 중단했어요. (${spoke}명 발언까지)`
-      : `✅ 합동 토론을 마쳤어요. (${spoke}명 발언) 마지막 사원의 '📋 최종 합의안'을 확인해 주세요.`,
+      ? `⏹ 합동 토론을 중단했어요. (${spoke}번 발언까지)`
+      : `✅ 합동 토론을 마쳤어요. (${spoke}번 발언) 마지막 사원이 붙인 '📋 정리'를 확인해 주세요.`,
     author: leader(), kind: 'system'
   });
   toast(stopped ? '합동 토론을 중단했어요' : '합동 토론을 마쳤어요');
 }
 
-async function discussOne(id, topic, index, total) {
+async function discussOne(id, topic, turn, ctx) {
   const staff = memberById(id) || AI_STAFF.find((m) => m.id === id);
   const cfg = AI_CFG[id];
   const key = (state.settings[cfg.keyField] || '').trim();
   if (!key) {
     await sleep(500 + Math.random() * 400);
-    return demoDiscussReply(staff, index, total);
+    return demoDiscussReply(staff, turn, ctx);
   }
-  const prompt = buildDiscussPrompt(staff, topic, index, total);
+  const prompt = buildDiscussPrompt(staff, topic, turn, ctx);
   return await callProvider(id, topic, prompt); // 순서 보장을 위해 한 명씩 await
 }
 
-function buildDiscussPrompt(staff, topic, index, total) {
-  const first = index === 0;
-  const last = index === total - 1;
-  const roleRule = first
-    ? '너는 이번 합동 토론의 첫 발언자다. 팀장의 요청을 구조화해 제안하라: 핵심 판단 → 단계별 접근 → 필요한 자료·확인 사항 → 예상 리스크 순서로.'
-    : last
-      ? '너는 이번 합동 토론의 마지막 발언자다. 앞선 사원들의 의견을 모두 읽고 (1) 내 관점의 보완·반론 1~2개를 말한 뒤, (2) 팀장 김동환님께 드리는 "📋 최종 합의안 / 추천 실행안"을 번호로 정리하라. 서로 다른 의견은 어느 쪽을 택할지 이유와 함께 결론내려라.'
-      : '너는 중간 발언자다. 앞선 사원들의 의견을 꼼꼼히 읽고 빠진 점·위험·비용·일정 리스크를 짚은 뒤 보완 아이디어나 대안을 더하라. 이미 나온 말은 반복하지 말고 3~5문장 또는 짧은 불릿으로.';
-  const sys = `당신은 한국 오피스 팀 '합동실'의 사원 ${staff.name}입니다. 팀장은 ${state.settings.leaderName || '김동환'}님입니다.
-지금은 여러 AI 사원이 차례로 이어 말하는 '합동 토론' 중입니다. 팀장에게 보고하듯 간결하고 실무적인 한국어로, 인사말·자기소개 없이 바로 본론만 말하세요.
-${roleRule}`;
-  const user = `[공유 보드 현황]\n${boardSummary()}\n\n[지금까지의 회의실 대화 — 맨 마지막이 바로 앞사람의 발언]\n${recentTranscript(24)}\n\n[팀장의 토론 주제·지시]\n${topic}\n\n[발언 순서] ${index + 1}번째 / 전체 ${total}명`;
+// 합동 토론 프롬프트 — 불릿 보고서 금지, 동료끼리 주고받는 구어체 2~4문장
+function buildDiscussPrompt(staff, topic, turn, ctx) {
+  const first = turn.round === 1 && turn.order === 1;
+  const spoken = (ctx.spoken || []).filter(Boolean);
+  const prev = spoken.length ? spoken[spoken.length - 1] : '';
+  const earlier = spoken.slice(0, -1).filter((n) => n !== staff.name);
+
+  const rules = [
+    `당신은 한국 오피스 팀 '합동실'의 사원 ${staff.name}입니다. 팀장은 ${state.settings.leaderName || '김동환'}님입니다.`,
+    '지금은 사원들이 회의실에서 서로 말을 주고받는 합동 토론 중입니다. 팀장에게 올리는 보고서가 아니라, 옆자리 동료와 이야기하듯 말하세요.',
+    '',
+    '[말투 — 가장 중요, 어기면 실패]',
+    '· 보고서 말투 금지! 불릿(-)·번호 매기기(1.)·소제목·표를 쓰지 마세요. "핵심 판단", "단계별 접근", "필요한 자료", "예상 리스크" 같은 항목 제목도 금지입니다.',
+    '· 자연스러운 한국어 구어체(해요체)로 2~4문장만. 사람이 회의실에서 말하듯 짧고 편하게.',
+    '· 인사말·자기소개 없이 바로 말하세요.'
+  ];
+  if (first) {
+    rules.push('· 첫 발언이니 팀장이 던진 주제를 한 문장으로 받아 주고, 내 관점의 판단을 말하세요. 뒤에 이어 말할 사원이 반응하기 좋게 여지를 남겨도 좋아요.');
+  } else if (prev) {
+    rules.push(`· 첫 문장에서 바로 앞에 말한 '${prev}' 님을 이름으로 부르며 구체적으로 반응하세요. 동의·보완·반박 중 하나를 분명히 하세요. 예: "@${prev} 님 말도 맞는데, 근데 그 부분은 비용이 좀 위험하지 않아요?" / "@${prev} 님 의견에 동의해요! 거기에 하나만 보태면…"`);
+    if (earlier.length) rules.push(`· 필요하면 앞서 말한 ${earlier.map((n) => `'${n}' 님`).join('·')} 의견도 한마디로 짚어도 좋아요.`);
+    rules.push('· 이미 나온 말을 그대로 반복하지 말고, 내 관점에서 새로 보태는 것 하나를 꼭 넣으세요.');
+  }
+  if (turn.wrap) {
+    rules.push('· 당신이 이 토론의 마무리 발언자입니다. 2~3문장으로 대화를 짧게 갈무리한 뒤, 맨 마지막에만 아래 형식 그대로 붙이세요. (그 외 목록은 금지)');
+    rules.push('📋 정리\n1. (바로 할 일 한 줄)\n2. (바로 할 일 한 줄)\n3. (확인할 것 한 줄)');
+  }
+
+  const sys = rules.join('\n');
+  const user = [
+    `[공유 보드 현황]\n${boardSummary()}`,
+    `[지금까지의 회의실 대화 — 맨 마지막이 바로 앞사람의 발언]\n${recentTranscript(24)}`,
+    `[팀장의 토론 주제·지시]\n${topic}`,
+    `[발언 차례] ${turn.order}번째 / 전체 ${ctx.total}번 (${turn.round}라운드) · 함께 말하는 사원: ${(ctx.names || []).join(', ')}${spoken.length ? ` · 이미 발언: ${spoken.join(' → ')}` : ''}`
+  ].join('\n\n');
   return { sys, user };
 }
 
-function demoDiscussReply(staff, index, total) {
+// 키가 없을 때도 새 말투를 그대로 보여 주는 데모 답변
+function demoDiscussReply(staff, turn, ctx) {
   const todayList = schedulesOn(todayStr());
   const open = openTodos();
-  const head = `⚠️ ${staff.name} API 키가 없어 데모로 참여합니다.`;
-  if (index === 0) {
-    return `${head}\n[제안] 오늘 일정 ${todayList.length}건, 미완료 할 일 ${open.length}건을 기준으로 보면 ① 미완료 할 일 상위 2건을 오전에 끝내고 ② 남은 일정은 오후로 몰아 배치하는 순서가 좋겠습니다. 필요한 자료와 확인 사항을 먼저 정리해 두겠습니다.`;
+  const spoken = (ctx.spoken || []).filter(Boolean);
+  const prev = spoken.length ? spoken[spoken.length - 1] : '';
+  const head = `⚠️ ${staff.name} API 키가 없어서 데모로 참여할게요.`;
+  if (turn.wrap) {
+    const summary = [
+      '1. 오전 — 미완료 할 일 상위 2건 끝내기',
+      `2. 오후 — 남은 일정 ${todayList.length}건 몰아 배치, 겹치면 담당 한 명으로`,
+      '3. 내일 아침 — 처리 결과와 남은 리스크 5분 점검'
+    ].join('\n');
+    return `${head} ${prev ? `@${prev} 님 말까지 들으니 방향이 잡히네요. ` : ''}그럼 오전엔 할 일부터 끝내고, 오후엔 남은 일정을 몰아서 처리하는 걸로 하죠.\n\n📋 정리\n${summary}`;
   }
-  if (index === total - 1) {
-    return `${head}\n[보완] 앞선 의견대로 진행하되, 시간이 겹치는 일정은 담당을 한 명으로 모으는 편이 안전합니다.\n\n📋 최종 합의안\n1. 오전 — 미완료 할 일 2건 처리(담당 김동환)\n2. 오후 — 남은 일정 집중 배치, 겹치면 담당 1명으로 통합\n3. 내일 아침 — 처리 결과와 남은 리스크 5분 점검`;
+  if (turn.order === 1) {
+    return `${head} 오늘 일정 ${todayList.length}건에 미완료 할 일 ${open.length}건이니까, 저는 할 일부터 오전에 끝내고 남은 일정은 오후로 몰아 보는 쪽이 좋다고 봐요. 급한 것부터 정리하면 마음이 편해지거든요.`;
   }
-  return `${head}\n[보완] 앞선 제안에서 '확인 필요'로 남은 부분이 실제 일정과 충돌할 수 있습니다. 오늘 ${todayList.length}건 중 시간이 정해진 일정부터 확정하고, 나머지는 여유 시간에 배치하는 편이 안전합니다. 대안으로 미완료 할 일을 내일로 미루는 선택지도 남겨 두세요.`;
+  return `${head} @${prev} 님 말도 맞는데, 근데 시간이 겹치는 일정은 담당이 둘로 나뉘면 결국 둘 다 놓치기 쉬워요. 그래서 저는 겹치는 건 한 사람으로 모으는 쪽에 한 표예요.`;
 }
 
 function boardSummary() {
@@ -1017,7 +1073,7 @@ function cfgProvider(id) { const c = AI_STAFF.find((m) => m.id === id); return c
 
 function buildPrompt(staff, requestText) {
   const sys = `당신은 한국 오피스 팀 '합동실'의 사원 ${staff.name}입니다. 팀장은 ${state.settings.leaderName || '김동환'}님입니다.
-팀장에게 보고하듯 간결하고 실무적인 한국어로 답하세요. 3~7문장 또는 짧은 불릿. 인사말·자기소개는 생략하고 바로 본론. 모르는 내용은 추측하지 말고 확인이 필요하다고 말하세요.`;
+팀장·동료와 회의실에서 이야기하듯 자연스러운 구어체(해요체)로 답하세요. 기본은 2~4문장이고, 불릿(-)·번호·소제목으로 된 보고서 말투는 쓰지 마세요. 단계를 나눠 설명해야 할 때만 짧은 목록을 한 번 쓰세요. 인사말·자기소개는 생략하고 바로 본론. 모르는 내용은 추측하지 말고 확인이 필요하다고 말하세요.`;
   const user = `[공유 보드 현황]\n${boardSummary()}\n\n[최근 회의실 대화]\n${recentTranscript(12)}\n\n[팀장의 요청]\n${requestText}`;
   return { sys, user };
 }
@@ -1578,15 +1634,80 @@ function autoGrow(el) {
   el.style.height = Math.min(el.scrollHeight, 120) + 'px';
 }
 
+/* ---------------------------------------------------------------- 화면 전환 */
+// 데스크톱: 위쪽 탭 3개(일정·메모·회의실)로 화면을 하나씩 보여 준다.
+// 휴대폰: 상단 한 줄 바 아래 4개 탭(회의실·일정·메모·팀·요약)만 보이고, 고른 패널만 남는다.
+//        '회의실'을 고르면 요약·명부·다른 보드를 감추고 대화창이 화면을 거의 다 채운다(입력칸은 아래 고정).
+function isMobileLayout() {
+  return window.matchMedia('(max-width: 820px)').matches;
+}
+
 function switchView(view) {
   state.ui.view = view;
   $$('.tab').forEach((t) => t.classList.toggle('is-active', t.dataset.view === view));
   $$('.view').forEach((v) => v.classList.toggle('is-active', v.id === 'view-' + view));
+  syncMobileView(view);
+}
+
+function syncMobileView(mv) {
+  document.body.dataset.mview = mv;
+  $$('.mtab').forEach((b) => {
+    const on = b.dataset.mview === mv;
+    b.classList.toggle('is-active', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  measureBars();
+}
+
+function setMobileView(mv) {
+  if (mv === 'team') { syncMobileView('team'); return; }
+  switchView(mv);
+  if (mv === 'chat') requestAnimationFrame(() => scrollChatToBottom());
+}
+
+// 상단 바·탭 높이를 --mbars 에 넣는다(대화창 높이를 계산할 때 뺀다).
+// 아이폰 사파리에서 키보드가 올라오면 보이는 높이(visualViewport)가 줄어드니 그것도 --mview-h 에 반영해
+// 입력칸이 키보드에 가리지 않게 한다.
+function measureBars() {
+  const bar = $('.topbar');
+  const tabs = $('#mtabs');
+  const showTabs = tabs && getComputedStyle(tabs).display !== 'none';
+  const bars = (bar ? bar.offsetHeight : 0) + (showTabs ? tabs.offsetHeight : 0);
+  const root = document.documentElement;
+  root.style.setProperty('--mbars', bars + 'px');
+  const vv = window.visualViewport;
+  if (vv && isMobileLayout()) root.style.setProperty('--mview-h', Math.round(vv.height) + 'px');
+  else root.style.removeProperty('--mview-h');
+}
+
+function scrollChatToBottom(smooth) {
+  const log = $('#chatLog');
+  if (!log) return;
+  if (smooth) log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' });
+  else log.scrollTop = log.scrollHeight;
+}
+
+// 대화창만 화면 가득 크게 보기(데스크톱에서도 유용)
+function toggleChatZoom(force) {
+  const card = $('.chat-card');
+  if (!card) return;
+  const on = typeof force === 'boolean' ? force : !card.classList.contains('is-zoom');
+  card.classList.toggle('is-zoom', on);
+  document.body.classList.toggle('chat-zoomed', on);
+  const btn = $('#btnChatZoom');
+  if (btn) btn.textContent = on ? '✕ 닫기' : '⛶ 크게';
+  scrollChatToBottom();
 }
 
 function bindEvents() {
   // 탭
   $$('.tab').forEach((t) => t.addEventListener('click', () => switchView(t.dataset.view)));
+  // 휴대폰 화면 전환 탭
+  $$('#mtabs .mtab').forEach((b) => b.addEventListener('click', () => setMobileView(b.dataset.mview)));
+  if ($('#btnChatZoom')) $('#btnChatZoom').addEventListener('click', () => toggleChatZoom());
+  window.addEventListener('resize', measureBars);
+  window.addEventListener('orientationchange', () => setTimeout(measureBars, 250));
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', measureBars);
 
   // 명부 클릭 → 회의실에서 부르기
   $('#membersStrip').addEventListener('click', (e) => {
@@ -1594,7 +1715,7 @@ function bindEvents() {
     if (!btn) return;
     const m = memberById(btn.dataset.member);
     if (!m) return;
-    switchView('chat');
+    setMobileView('chat');
     const input = $('#chatInput');
     if (m.role === 'leader') { input.focus(); return; }
     if (AI_CFG[m.id]) {
@@ -1796,7 +1917,10 @@ function bindEvents() {
     if (close) closeModal(close.dataset.close);
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') $$('.modal:not([hidden])').forEach((m) => closeModal(m.id));
+    if (e.key === 'Escape') {
+      $$('.modal:not([hidden])').forEach((m) => closeModal(m.id));
+      toggleChatZoom(false);
+    }
   });
 
   window.addEventListener('beforeunload', () => { if (state.sb.on) { /* 마지막 상태는 이미 저장됨 */ } });
@@ -1814,6 +1938,8 @@ function init() {
   state.ui.cal = { y: now.getFullYear(), m: now.getMonth() };
   bindEvents();
   renderAll();
+  // 휴대폰으로 열면 회의실(대화창)부터 — 좁은 화면에서 가장 자주 보는 화면이다
+  setMobileView(isMobileLayout() ? 'chat' : 'schedule');
   refreshGuide();
   updateDiscussButton();
   if (state.settings.sbUrl && state.settings.sbKey) connectSupabase({ silent: true });

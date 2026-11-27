@@ -9,7 +9,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23223a4a'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle'%3E%F0%9F%8F%A2%3C/text%3E%3C/svg%3E" />
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
-<link rel="stylesheet" href="styles.css?v=12" />
+<link rel="stylesheet" href="styles.css?v=13" />
 </head>
 <body>
 
@@ -28,11 +28,21 @@
   </div>
 </header>
 
-<section class="stats" id="stats" aria-label="오늘 요약"></section>
+<!-- 휴대폰 전용 화면 전환 탭 — 회의실을 고르면 대화창이 화면을 거의 다 채운다 -->
+<nav class="mtabs" id="mtabs" role="tablist" aria-label="모바일 화면 전환">
+  <button class="mtab is-active" data-mview="chat" role="tab" type="button"><span class="mtab-ico" aria-hidden="true">💬</span><span>회의실</span></button>
+  <button class="mtab" data-mview="schedule" role="tab" type="button"><span class="mtab-ico" aria-hidden="true">📅</span><span>일정</span></button>
+  <button class="mtab" data-mview="memo" role="tab" type="button"><span class="mtab-ico" aria-hidden="true">📝</span><span>메모</span></button>
+  <button class="mtab" data-mview="team" role="tab" type="button"><span class="mtab-ico" aria-hidden="true">👥</span><span>팀·요약</span></button>
+</nav>
 
-<section class="members-wrap" aria-label="팀 명부">
-  <div class="members-scroll" id="membersStrip"></div>
-</section>
+<div class="team-panel" id="teamPanel">
+  <section class="stats" id="stats" aria-label="오늘 요약"></section>
+
+  <section class="members-wrap" aria-label="팀 명부">
+    <div class="members-scroll" id="membersStrip"></div>
+  </section>
+</div>
 
 <nav class="tabs" role="tablist" aria-label="화면 전환">
   <button class="tab is-active" data-view="schedule" role="tab" type="button">🗓 일정 보드</button>
@@ -108,7 +118,8 @@
         </div>
         <div class="chat-head-actions">
           <button class="btn btn-warm" id="btnSummonAll" type="button">📣 전체 소집</button>
-          <button class="btn btn-talk" id="btnDiscuss" type="button" title="사원들이 차례로 이어 말하는 합동 토론">🤝 합동 토론</button>
+          <button class="btn btn-talk" id="btnDiscuss" type="button" title="사원들이 차례로 주고받는 합동 토론">🤝 합동 토론</button>
+          <button class="btn btn-ghost only-wide" id="btnChatZoom" type="button" title="대화창을 화면 가득 크게 보기">⛶ 크게</button>
         </div>
       </div>
       <div class="chat-log" id="chatLog" aria-live="polite"></div>
@@ -430,6 +441,6 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=12"></script>
+<script src="app.js?v=13"></script>
 </body>
 </html>
