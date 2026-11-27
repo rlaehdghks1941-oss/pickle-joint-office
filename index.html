@@ -9,7 +9,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23223a4a'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle'%3E%F0%9F%8F%A2%3C/text%3E%3C/svg%3E" />
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
-<link rel="stylesheet" href="styles.css?v=6" />
+<link rel="stylesheet" href="styles.css?v=7" />
 </head>
 <body>
 
@@ -210,18 +210,37 @@
         <p class="note">키를 넣으면 회의실에서 <b>@ChatGPT</b>·<b>@Claude</b>·<b>@Gemini</b>가 실제로 답합니다. 키는 이 기기의 브라우저 저장소에만 보관되고 GitHub나 다른 사람에게 전송되지 않아요.</p>
         <div class="key-card">
           <div class="key-head"><span class="dot" style="background:#10a37f"></span><strong>ChatGPT (OpenAI)</strong></div>
-          <input id="setOpenaiKey" class="input" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false" />
-          <input id="setOpenaiModel" class="input input-model" type="text" placeholder="모델 (기본 gpt-4o-mini)" />
+          <label class="key-field">
+            <span>API 키</span>
+            <input id="setOpenaiKey" class="input" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="key-field">
+            <span>모델명 · 기본값 그대로 두셔도 돼요</span>
+            <input id="setOpenaiModel" class="input input-model" type="text" placeholder="비워 두면 gpt-4o-mini" />
+          </label>
         </div>
         <div class="key-card">
           <div class="key-head"><span class="dot" style="background:#d97757"></span><strong>Claude (Anthropic)</strong></div>
-          <input id="setAnthropicKey" class="input" type="password" placeholder="sk-ant-..." autocomplete="off" spellcheck="false" />
-          <input id="setAnthropicModel" class="input input-model" type="text" placeholder="모델 (기본 claude-3-5-haiku-latest)" />
+          <label class="key-field">
+            <span>API 키</span>
+            <input id="setAnthropicKey" class="input" type="password" placeholder="sk-ant-..." autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="key-field">
+            <span>모델명 · 기본값 그대로 두셔도 돼요</span>
+            <input id="setAnthropicModel" class="input input-model" type="text" placeholder="비워 두면 claude-3-5-haiku-latest" />
+          </label>
         </div>
         <div class="key-card">
           <div class="key-head"><span class="dot" style="background:#4285f4"></span><strong>Gemini (Google)</strong></div>
-          <input id="setGoogleKey" class="input" type="password" placeholder="AIza..." autocomplete="off" spellcheck="false" />
-          <input id="setGoogleModel" class="input input-model" type="text" placeholder="모델 (기본 gemini-2.0-flash)" />
+          <label class="key-field">
+            <span>API 키</span>
+            <input id="setGoogleKey" class="input" type="password" placeholder="AIza..." autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="key-field">
+            <span>모델명 · 기본값 그대로 두셔도 돼요</span>
+            <input id="setGoogleModel" class="input input-model" type="text" placeholder="비워 두면 gemini-3.8-flash" />
+          </label>
+          <p class="key-hint">모델명에 <code>models/</code> 를 붙이거나 API 키를 넣으면 Google 이 거절해요. 비워 두면 기본 모델로 답합니다.</p>
         </div>
       </section>
 
@@ -324,6 +343,6 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=6"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>

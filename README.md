@@ -32,9 +32,10 @@
 |---|---|---|
 | ChatGPT | platform.openai.com | `gpt-4o-mini` |
 | Claude | console.anthropic.com | `claude-3-5-haiku-latest` |
-| Gemini | aistudio.google.com | `gemini-2.0-flash` |
+| Gemini | aistudio.google.com | `gemini-3.8-flash` |
 
 모델 이름은 설정에서 바꿀 수 있습니다. 키가 없으면 **데모 응답**(보드 요약 포함)으로 안내합니다.
+비워 두면 위 기본 모델로 답하고, 모델이 바뀌어 응답이 안 되면 최신 Flash 모델로 자동 전환합니다.
 
 ## 여러 기기·다른 피클과 함께 쓰기 (Supabase)
 

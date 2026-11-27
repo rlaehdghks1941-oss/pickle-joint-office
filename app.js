@@ -24,8 +24,52 @@ const AI_STAFF = [
 const AI_CFG = {
   'ai-chatgpt': { label: 'ChatGPT', keyField: 'openaiKey', modelField: 'openaiModel', model: 'gpt-4o-mini' },
   'ai-claude':  { label: 'Claude',  keyField: 'anthropicKey', modelField: 'anthropicModel', model: 'claude-3-5-haiku-latest' },
-  'ai-gemini':  { label: 'Gemini',  keyField: 'googleKey', modelField: 'googleModel', model: 'gemini-2.0-flash' }
+  'ai-gemini':  { label: 'Gemini',  keyField: 'googleKey', modelField: 'googleModel', model: 'gemini-3.8-flash' }
 };
+
+// Gemini 모델명 정리 규칙
+// 'models/' 접두사, 대문자, 앞뒤 공백, URL·API 키 붙여넣기 같은 실수를 앱이 먼저 바로잡는다.
+// (그대로 보내면 Google 이 400 "unexpected model name format" 으로 거절한다)
+const GEMINI_MODEL_RE = /^[a-z0-9][a-z0-9._-]*$/;
+const RETIRED_GEMINI_MODELS = new Set([
+  'gemini-2.0-flash', 'gemini-2.0-flash-001', 'gemini-2.0-flash-lite', 'gemini-2.0-flash-lite-001',
+  'gemini-1.5-flash', 'gemini-1.5-flash-8b', 'gemini-1.5-flash-latest', 'gemini-1.5-pro',
+  'gemini-pro', 'gemini-pro-vision'
+]);
+// 기본 모델이 언젠가 문을 닫아도 답이 끊기지 않게 순서대로 시도하는 후보
+const GEMINI_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest'];
+
+function sanitizeGeminiModel(raw) {
+  let m = String(raw == null ? '' : raw).trim();
+  if (!m) return '';
+  if (/^AIza[0-9A-Za-z_-]{10,}$/.test(m)) return ''; // API 키를 모델 칸에 넣은 경우
+  if (/^https?:\/\//i.test(m) || /:generateContent/i.test(m)) {
+    const hit = m.match(/models\/([A-Za-z0-9._-]+)/); // 요청 URL 통째로 붙여넣은 경우
+    m = hit ? hit[1] : m.replace(/:.*$/, '').replace(/^.*\//, '').trim();
+  } else {
+    m = m.replace(/^models\//i, ''); // 'models/gemini-...' 접두사 제거
+  }
+  m = m.trim().toLowerCase();
+  if (!GEMINI_MODEL_RE.test(m)) return '';
+  if (!/^(gemini|gemma)-/.test(m)) return ''; // 다른 회사 모델명이 섞인 경우
+  if (RETIRED_GEMINI_MODELS.has(m)) return ''; // 이미 문을 닫은 모델
+  return m;
+}
+function geminiModelPlan(raw) {
+  const chosen = sanitizeGeminiModel(raw);
+  const list = chosen ? [chosen] : [];
+  for (const m of GEMINI_FALLBACK_MODELS) if (!list.includes(m)) list.push(m);
+  return { chosen, list };
+}
+function googleErrorHint(status, body) {
+  const b = String(body || '');
+  if (/API_KEY_INVALID|API key not valid/i.test(b)) return 'Google API 키가 올바르지 않습니다. ⚙️ 설정 → Gemini 의 API 키 칸에 aistudio.google.com 에서 발급한 AIza… 키를 넣어 주세요.';
+  if (status === 403) return 'Google 키 권한이 막혀 있습니다(403). 키를 발급한 프로젝트에서 Generative Language API 사용 설정을 확인해 주세요.';
+  if (status === 429) return 'Gemini 무료 사용량 한도를 넘었습니다(429). 잠시 뒤 다시 시도해 주세요.';
+  if (status === 404) return 'Gemini 모델을 찾지 못했습니다(404). 모델명 칸을 비워 두면 기본 모델로 답합니다.';
+  if (/unexpected model name format/i.test(b)) return '모델명 형식이 올바르지 않습니다. 모델명은 비워 두거나 gemini-3.8-flash 처럼 정확히 적어 주세요.';
+  return 'Google ' + status + ' ' + b.replace(/\s+/g, ' ').trim().slice(0, 200);
+}
 
 const STATUS_LABEL = { planned: '예정', doing: '진행 중', done: '완료' };
 const KIND_LABEL = { leader: '팀장', pickle: '피클', chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' };
@@ -42,7 +86,7 @@ const SETTINGS_DEFAULT = {
   leaderName: '김동환',
   openaiKey: '', openaiModel: 'gpt-4o-mini',
   anthropicKey: '', anthropicModel: 'claude-3-5-haiku-latest',
-  googleKey: '', googleModel: 'gemini-2.0-flash',
+  googleKey: '', googleModel: 'gemini-3.8-flash',
   sbUrl: SUPABASE_DEFAULT.url, sbKey: SUPABASE_DEFAULT.key
 };
 
@@ -123,6 +167,8 @@ function loadLocal() {
   // 예전에 빈 값으로 저장된 기기도 공용 보드에 바로 붙도록 기본값을 채워 준다
   if (!state.settings.sbUrl) state.settings.sbUrl = SUPABASE_DEFAULT.url;
   if (!state.settings.sbKey) state.settings.sbKey = SUPABASE_DEFAULT.key;
+  // 예전 기본값(gemini-2.0-flash 등)이나 잘못 입력된 모델명이 저장돼 있으면 지금 기본값으로 되돌린다
+  state.settings.googleModel = sanitizeGeminiModel(state.settings.googleModel) || AI_CFG['ai-gemini'].model;
   state.memos = safeParse(LS.memos, []);
   state.schedules = safeParse(LS.schedules, []);
   state.messages = safeParse(LS.messages, []);
@@ -789,20 +835,33 @@ async function callProvider(id, requestText) {
 
   if (id === 'ai-gemini') {
     const key = state.settings.googleKey.trim();
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: sys }] },
-        contents: [{ role: 'user', parts: [{ text: user }] }],
-        generationConfig: { temperature: 0.7, maxOutputTokens: 800 }
-      })
+    const plan = geminiModelPlan(state.settings[cfg.modelField]);
+    const payload = JSON.stringify({
+      system_instruction: { parts: [{ text: sys }] },
+      contents: [{ role: 'user', parts: [{ text: user }] }],
+      // Gemini 3.6+ 는 temperature 를 무시하고 경고 헤더만 돌려줘서 뺐다.
+      // 기본 사고(thinking) 토큰이 출력 한도를 다 쓰지 않게 넉넉히 준다.
+      generationConfig: { maxOutputTokens: 2048 }
     });
-    if (!res.ok) throw new Error('Google ' + res.status + ' ' + (await res.text()).slice(0, 200));
-    const j = await res.json();
-    const cand = (j.candidates || [])[0];
-    return ((cand && cand.content && cand.content.parts) || []).map((p) => p.text || '').join('').trim();
+    let res = null, errText = '';
+    for (let i = 0; i < plan.list.length; i++) {
+      const m = plan.list[i];
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`;
+      res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload });
+      if (res.ok) {
+        const j = await res.json();
+        const cand = (j.candidates || [])[0];
+        const text = ((cand && cand.content && cand.content.parts) || []).map((p) => p.text || '').join('').trim();
+        // 설정한 모델을 못 써서 다른 모델로 답한 사실은 숨기지 않고 알린다
+        const note = (plan.chosen && i > 0) ? `\n\n(설정한 모델 '${plan.chosen}'을(를) 쓸 수 없어 기본 모델 '${m}'로 답했어요.)` : '';
+        return text + note;
+      }
+      errText = await res.text().catch(() => '');
+      // 모델이 없을 때(404)만 다음 후보로 넘어가고, 키 오류·한도 초과는 바로 알린다
+      if (res.status === 404 && i < plan.list.length - 1) continue;
+      throw new Error(googleErrorHint(res.status, errText));
+    }
+    throw new Error(googleErrorHint(res ? res.status : 0, errText));
   }
   return '';
 }
@@ -863,8 +922,21 @@ async function saveSettingsFromForm() {
   state.settings.openaiModel = $('#setOpenaiModel').value.trim();
   state.settings.anthropicKey = $('#setAnthropicKey').value.trim();
   state.settings.anthropicModel = $('#setAnthropicModel').value.trim();
-  state.settings.googleKey = $('#setGoogleKey').value.trim();
-  state.settings.googleModel = $('#setGoogleModel').value.trim();
+  const rawGoogleKey = $('#setGoogleKey').value.trim();
+  const rawGoogleModel = $('#setGoogleModel').value.trim();
+  let savedNote = '';
+  // API 키를 모델 칸에 붙여넣은 경우: 키 칸이 비어 있으면 그 값을 키로 옮긴다
+  if (!rawGoogleKey && /^AIza[0-9A-Za-z_-]{10,}$/.test(rawGoogleModel)) {
+    state.settings.googleKey = rawGoogleModel;
+    state.settings.googleModel = AI_CFG['ai-gemini'].model;
+    savedNote = '모델 칸에 있던 API 키를 키 칸으로 옮기고 모델은 기본값으로 저장했어요';
+  } else {
+    state.settings.googleKey = rawGoogleKey;
+    state.settings.googleModel = sanitizeGeminiModel(rawGoogleModel) || AI_CFG['ai-gemini'].model;
+    if (rawGoogleModel && rawGoogleModel !== state.settings.googleModel) {
+      savedNote = `Gemini 모델명을 '${state.settings.googleModel}' 로 정리해 저장했어요`;
+    }
+  }
   state.settings.sbUrl = $('#setSbUrl').value.trim();
   state.settings.sbKey = $('#setSbKey').value.trim();
   saveSettings();
@@ -877,7 +949,7 @@ async function saveSettingsFromForm() {
   renderAll();
   if (state.sb.on) pushMembers();
   closeModal('settingsModal');
-  toast('설정을 저장했어요');
+  toast(savedNote || '설정을 저장했어요');
 }
 
 function setSbStatus(kind, text) {

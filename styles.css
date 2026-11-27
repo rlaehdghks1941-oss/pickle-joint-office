@@ -371,6 +371,9 @@ button{font-family:inherit;}
 .note code{background:#f2ece1;padding:1px 5px;border-radius:5px;font-size:11.5px;}
 .key-card{border:1px solid var(--line-2);border-radius:11px;padding:9px 10px;display:flex;flex-direction:column;gap:6px;background:var(--paper-2);}
 .key-head{display:flex;align-items:center;gap:7px;font-size:12.5px;}
+.key-field{display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:700;color:var(--muted);}
+.key-hint{margin:0;font-size:11px;color:var(--muted);line-height:1.5;}
+.key-hint code{background:#f2ece1;padding:1px 4px;border-radius:5px;font-size:10.5px;}
 .dot{width:9px;height:9px;border-radius:50%;display:inline-block;}
 .input-model{font-size:12.5px;}
 .btn-row{display:flex;gap:7px;flex-wrap:wrap;}
