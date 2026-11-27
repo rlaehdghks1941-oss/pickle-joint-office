@@ -19,13 +19,22 @@ const LS = {
 const AI_STAFF = [
   { id: 'ai-chatgpt', name: 'ChatGPT', role: 'staff', kind: 'chatgpt', emoji: '💬', color: '#10a37f', provider: 'OpenAI' },
   { id: 'ai-claude',  name: 'Claude',  role: 'staff', kind: 'claude',  emoji: '🧠', color: '#d97757', provider: 'Anthropic' },
-  { id: 'ai-gemini',  name: 'Gemini',  role: 'staff', kind: 'gemini',  emoji: '✨', color: '#4285f4', provider: 'Google' }
+  { id: 'ai-gemini',  name: 'Gemini',  role: 'staff', kind: 'gemini',  emoji: '✨', color: '#4285f4', provider: 'Google' },
+  { id: 'ai-groq',    name: 'Groq',    role: 'staff', kind: 'groq',    emoji: '⚡', color: '#ef4a26', provider: 'Groq' },
+  { id: 'ai-openrouter', name: 'OpenRouter', role: 'staff', kind: 'openrouter', emoji: '🧭', color: '#8b7cf6', provider: 'OpenRouter' },
+  { id: 'ai-mistral', name: 'Mistral', role: 'staff', kind: 'mistral', emoji: '🌬️', color: '#ffa726', provider: 'Mistral' }
 ];
+
+// OpenAI 호환 제공자(Groq·OpenRouter·Mistral)는 같은 요청 형식을 쓴다
+const OA_COMPAT_IDS = { 'ai-groq': 'groq', 'ai-openrouter': 'openrouter', 'ai-mistral': 'mistral' };
 
 const AI_CFG = {
   'ai-chatgpt': { label: 'ChatGPT', keyField: 'openaiKey', modelField: 'openaiModel', model: 'gpt-4o-mini' },
   'ai-claude':  { label: 'Claude',  keyField: 'anthropicKey', modelField: 'anthropicModel', model: 'claude-3-5-haiku-latest' },
-  'ai-gemini':  { label: 'Gemini',  keyField: 'googleKey', modelField: 'googleModel', model: 'gemini-3.8-flash' }
+  'ai-gemini':  { label: 'Gemini',  keyField: 'googleKey', modelField: 'googleModel', model: 'gemini-3.8-flash' },
+  'ai-groq':    { label: 'Groq',    keyField: 'groqKey', modelField: 'groqModel', model: 'openai/gpt-oss-120b' },
+  'ai-openrouter': { label: 'OpenRouter', keyField: 'openrouterKey', modelField: 'openrouterModel', model: 'openrouter/free' },
+  'ai-mistral': { label: 'Mistral', keyField: 'mistralKey', modelField: 'mistralModel', model: 'mistral-small-latest' }
 };
 
 // Gemini 모델명 정리 규칙
@@ -73,7 +82,7 @@ function googleErrorHint(status, body) {
 }
 
 const STATUS_LABEL = { planned: '예정', doing: '진행 중', done: '완료' };
-const KIND_LABEL = { leader: '팀장', pickle: '피클', chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' };
+const KIND_LABEL = { leader: '팀장', pickle: '피클', chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', groq: 'Groq', openrouter: 'OpenRouter', mistral: 'Mistral' };
 const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
 
 // 합동실 공용 백엔드 (Supabase · 무료 플랜 · Northeast Asia/서울 ap-northeast-2)
@@ -88,6 +97,9 @@ const SETTINGS_DEFAULT = {
   openaiKey: '', openaiModel: 'gpt-4o-mini',
   anthropicKey: '', anthropicModel: 'claude-3-5-haiku-latest',
   googleKey: '', googleModel: 'gemini-3.8-flash',
+  groqKey: '', groqModel: 'openai/gpt-oss-120b',
+  openrouterKey: '', openrouterModel: 'openrouter/free',
+  mistralKey: '', mistralModel: 'mistral-small-latest',
   sbUrl: SUPABASE_DEFAULT.url, sbKey: SUPABASE_DEFAULT.key
 };
 
@@ -634,7 +646,7 @@ function renderChat() {
   let html = '';
   if (!msgs.length) {
     html += `<div class="msg is-system"><div class="msg-bubble">🏢 <b>합동실</b>에 오신 걸 환영합니다.<br/>
-      팀장님은 사원들에게 일을 나눠 주고, <b>@ChatGPT</b>·<b>@Claude</b>·<b>@Gemini</b>를 부르면 그 자리에서 답합니다.<br/>
+      팀장님은 사원들에게 일을 나눠 주고, <b>@ChatGPT</b>·<b>@Claude</b>·<b>@Gemini</b>·<b>@Groq</b>·<b>@OpenRouter</b>·<b>@Mistral</b>를 부르면 그 자리에서 답합니다.<br/>
       다른 피클은 <b>🔗 연동 가이드</b>의 방법으로 이 방과 보드에 함께할 수 있어요.</div></div>`;
   }
   for (const msg of msgs) html += messageHTML(msg);
@@ -647,7 +659,7 @@ function renderChat() {
   const sub = $('#chatSub');
   const ready = AI_STAFF.filter((m) => hasKey(m.id)).map((m) => m.name);
   sub.textContent = ready.length
-    ? `API 키 연결됨: ${ready.join(' · ')}${ready.length < 3 ? ' · 나머지는 데모 응답' : ''}`
+    ? `API 키 연결됨: ${ready.join(' · ')}${ready.length < AI_STAFF.length ? ' · 나머지는 데모 응답' : ''}`
     : '키가 없으면 데모 응답으로 대화를 연습할 수 있어요';
 
   if (nearBottom) log.scrollTop = log.scrollHeight;
@@ -700,6 +712,9 @@ function detectMentions(text) {
   if (/@\s*(chatgpt|챗gpt|챗지피티|gpt)/i.test(t)) ids.push('ai-chatgpt');
   if (/@\s*(claude|클로드)/i.test(t)) ids.push('ai-claude');
   if (/@\s*(gemini|제미나이)/i.test(t)) ids.push('ai-gemini');
+  if (/@\s*(groq|그록|그로크)/i.test(t)) ids.push('ai-groq');
+  if (/@\s*(openrouter|오픈라우터)/i.test(t)) ids.push('ai-openrouter');
+  if (/@\s*(mistral|미스트랄)/i.test(t)) ids.push('ai-mistral');
   return ids;
 }
 
@@ -720,7 +735,13 @@ async function summonAll() {
   box.value = '';
   autoGrow(box);
   await postMessage({ text, author: leader() });
-  invokeStaff(AI_STAFF.map((m) => m.id), text);
+  invokeStaff(summonTargets(), text);
+}
+
+// 키를 넣은 사원만 부른다(아무도 없으면 전원 — 데모 응답으로 대화 연습)
+function summonTargets() {
+  const ready = AI_STAFF.filter((m) => hasKey(m.id)).map((m) => m.id);
+  return ready.length ? ready : AI_STAFF.map((m) => m.id);
 }
 
 function boardSummary() {
@@ -822,7 +843,13 @@ async function askAI({ provider, apiKey, model, sys, user }) {
     let j = null;
     try { j = JSON.parse(raw); } catch (e) { /* 아래에서 안내 */ }
     if (j && typeof j.ok === 'boolean') {
-      return { ok: !!j.ok, status: Number(j.status) || 0, text: String(j.text || ''), error: String(j.error || '') };
+      return {
+        ok: !!j.ok,
+        status: Number(j.status) || 0,
+        text: String(j.text || ''),
+        error: String(j.error || ''),
+        model: String(j.model || '')
+      };
     }
     proxyError = new Error('AI 중계 함수 응답을 읽지 못했어요(' + res.status + '). ' + String(raw).replace(/\s+/g, ' ').slice(0, 160));
   } catch (e) {
@@ -838,11 +865,23 @@ async function askAI({ provider, apiKey, model, sys, user }) {
 }
 
 // Supabase 없이 이 기기에서만 쓸 때의 직접 호출(데스크톱 브라우저는 보통 정상 동작)
+const OA_COMPAT_URL = {
+  openai: 'https://api.openai.com/v1/chat/completions',
+  groq: 'https://api.groq.com/openai/v1/chat/completions',
+  openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+  mistral: 'https://api.mistral.ai/v1/chat/completions'
+};
+
 async function directCall({ provider, apiKey, model, sys, user }) {
-  if (provider === 'openai') {
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+  if (OA_COMPAT_URL[provider]) {
+    const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey };
+    if (provider === 'openrouter') {
+      headers['HTTP-Referer'] = location.origin + location.pathname;
+      headers['X-Title'] = 'Joint Office';
+    }
+    const res = await fetch(OA_COMPAT_URL[provider], {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+      headers,
       body: JSON.stringify({
         model,
         messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
@@ -852,8 +891,9 @@ async function directCall({ provider, apiKey, model, sys, user }) {
     const raw = await res.text();
     if (!res.ok) return { ok: false, status: res.status, text: raw };
     const j = JSON.parse(raw);
-    const text = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content || '').trim();
-    return { ok: true, status: 200, text };
+    const ch = (j.choices || [])[0];
+    const text = ((ch && ch.message && ch.message.content) || '').trim();
+    return { ok: true, status: 200, text, model };
   }
 
   if (provider === 'claude') {
@@ -935,6 +975,16 @@ async function callProvider(id, requestText) {
     }
     throw new Error(googleErrorHint(last.status, last.text));
   }
+
+  // Groq · OpenRouter · Mistral (OpenAI 호환)
+  if (OA_COMPAT_IDS[id]) {
+    const key = (state.settings[cfg.keyField] || '').trim();
+    const r = await askAI({ provider: OA_COMPAT_IDS[id], apiKey: key, model, sys, user });
+    if (!r.ok) throw new Error(cfg.label + ' ' + r.status + ' ' + String(r.text || r.error || '').replace(/\s+/g, ' ').slice(0, 200));
+    const text = String(r.text || '').trim();
+    const note = (r.model && r.model !== model) ? `\n\n(설정한 모델 '${model}'을(를) 쓸 수 없어 '${r.model}'(으)로 답했어요.)` : '';
+    return text + note;
+  }
   return '';
 }
 
@@ -968,6 +1018,12 @@ function openSettings() {
   $('#setAnthropicModel').value = state.settings.anthropicModel || '';
   $('#setGoogleKey').value = state.settings.googleKey || '';
   $('#setGoogleModel').value = state.settings.googleModel || '';
+  $('#setGroqKey').value = state.settings.groqKey || '';
+  $('#setGroqModel').value = state.settings.groqModel || '';
+  $('#setOpenrouterKey').value = state.settings.openrouterKey || '';
+  $('#setOpenrouterModel').value = state.settings.openrouterModel || '';
+  $('#setMistralKey').value = state.settings.mistralKey || '';
+  $('#setMistralModel').value = state.settings.mistralModel || '';
   $('#setSbUrl').value = state.settings.sbUrl || '';
   $('#setSbKey').value = state.settings.sbKey || '';
   setSbStatus(state.sb.on ? 'ok' : '', state.sb.on ? '연결됨' : '아직 연결되지 않았어요.');
@@ -1011,6 +1067,17 @@ async function saveSettingsFromForm() {
   }
   state.settings.sbUrl = $('#setSbUrl').value.trim();
   state.settings.sbKey = $('#setSbKey').value.trim();
+
+  // Groq · OpenRouter · Mistral (모델명를 비우면 기본값으로 되돌린다)
+  for (const [id, keyEl, modelEl, def] of [
+    ['ai-groq', '#setGroqKey', '#setGroqModel', AI_CFG['ai-groq'].model],
+    ['ai-openrouter', '#setOpenrouterKey', '#setOpenrouterModel', AI_CFG['ai-openrouter'].model],
+    ['ai-mistral', '#setMistralKey', '#setMistralModel', AI_CFG['ai-mistral'].model]
+  ]) {
+    const cfg = AI_CFG[id];
+    state.settings[cfg.keyField] = $(keyEl).value.trim();
+    state.settings[cfg.modelField] = $(modelEl).value.trim() || def;
+  }
   saveSettings();
 
   const nowSb = JSON.stringify([state.settings.sbUrl, state.settings.sbKey]);

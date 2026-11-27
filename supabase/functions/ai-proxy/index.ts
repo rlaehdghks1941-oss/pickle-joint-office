@@ -1,11 +1,11 @@
 // ai-proxy — 합동실 웹앱의 AI 사원 호출을 대신 중계하는 Supabase Edge Function
 //
-// 브라우저(iOS Safari)가 Google/OpenAI/Anthropic 으로 직접 fetch 할 때 CORS·네트워크 문제로
+// 브라우저(iOS Safari)가 Google/OpenAI/Anthropic 등으로 직접 fetch 할 때 CORS·네트워크 문제로
 // "TypeError: Load failed" 가 나는 것을 막기 위해, 앱은 이 함수를 거쳐 호출한다.
 //
-// 요청(JSON): { provider: "gemini" | "claude" | "openai", apiKey, model, sys, user }
-// 응답(JSON): { ok: boolean, status: number, text: string, error?: string }
-//   - ok=true  → text 가 곧바로 화면에 보여 줄 답변
+// 요청(JSON): { provider: "gemini"|"claude"|"openai"|"groq"|"openrouter"|"mistral", apiKey, model, sys, user }
+// 응답(JSON): { ok: boolean, status: number, text: string, error?: string, model?: string }
+//   - ok=true  → text 가 곧바로 화면에 보여 줄 답변, model 은 실제로 답한 모델
 //   - ok=false → status/text 는 제공자가 돌려준 상태·본문(앱이 한국어 안내로 바꿔 보여 준다)
 //
 // apiKey 는 이 함수에 저장하지 않고, 그 요청을 중계하는 동안만 메모리에서 쓴다.
@@ -25,7 +25,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 type Payload = { provider?: string; apiKey?: string; model?: string; sys?: string; user?: string };
-type Result = { status: number; text: string };
+type Result = { status: number; text: string; model?: string };
 
 function pickText(j: any): string {
   try {
@@ -84,25 +84,77 @@ async function callClaude(apiKey: string, model: string, sys: string, user: stri
   }
 }
 
-async function callOpenAI(apiKey: string, model: string, sys: string, user: string): Promise<Result> {
-  const res = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
-    body: JSON.stringify({
-      model: model || 'gpt-4o-mini',
-      messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
-      temperature: 0.7
-    })
-  });
-  const raw = await res.text();
-  if (!res.ok) return { status: res.status, text: raw };
-  try {
-    const j = JSON.parse(raw);
-    const ch = (j.choices || [])[0];
-    return { status: 200, text: ((ch && ch.message && ch.message.content) || '').trim() };
-  } catch (_e) {
-    return { status: 502, text: raw };
+// OpenAI 호환 제공자들 — 같은 요청 형식(model·messages·Bearer 키)을 쓴다.
+// 모델명이 사라졌을 때를 대비해 후보를 순서대로 시도한다.
+const OA_COMPAT: Record<string, { url: string; extra?: Record<string, string>; models: string[] }> = {
+  groq: {
+    url: 'https://api.groq.com/openai/v1/chat/completions',
+    // llama-3.3-70b-versatile 은 2026-08-16 지원 종료 → gpt-oss 계열을 기본으로
+    models: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']
+  },
+  openrouter: {
+    url: 'https://openrouter.ai/api/v1/chat/completions',
+    extra: {
+      'HTTP-Referer': 'https://rlaehdghks1941-oss.github.io/pickle-joint-office/',
+      // 헤더 값은 ASCII 만 허용된다(한글을 넣으면 Request 생성이 실패한다)
+      'X-Title': 'Joint Office'
+    },
+    models: ['openrouter/free', 'google/gemma-4-31b-it:free']
+  },
+  mistral: {
+    url: 'https://api.mistral.ai/v1/chat/completions',
+    models: ['mistral-small-latest']
+  },
+  openai: {
+    url: 'https://api.openai.com/v1/chat/completions',
+    models: ['gpt-4o-mini']
   }
+};
+
+// "모델이 없다" 류의 실패만 다음 후보로 넘긴다(키 오류·한도 초과는 바로 알린다)
+function isModelMissing(status: number, body: string): boolean {
+  if (status === 404) return true;
+  return /model_not_found|model not found|does not exist|not a valid model|invalid model|decommission|deprecated|unknown model|no such model/i.test(body);
+}
+
+async function callCompat(provider: string, apiKey: string, model: string, sys: string, user: string) {
+  const cfg = OA_COMPAT[provider];
+  const list: string[] = [];
+  for (const m of [model, ...cfg.models]) if (m && !list.includes(m)) list.push(m);
+  let last: Result = { status: 0, text: '' };
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    const res = await fetch(cfg.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + apiKey,
+        ...(cfg.extra || {})
+      },
+      body: JSON.stringify({
+        model: m,
+        messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
+        temperature: 0.7
+      })
+    });
+    const raw = await res.text();
+    if (!res.ok) {
+      last = { status: res.status, text: raw };
+      if (isModelMissing(res.status, raw) && i < list.length - 1) continue;
+      return { ...last, model: m };
+    }
+    try {
+      const j = JSON.parse(raw);
+      const ch = (j.choices || [])[0];
+      const text = ((ch && ch.message && ch.message.content) || '').trim();
+      // OpenRouter 는 가끔 reasoning 만 있는 응답을 준다 → 비어 있으면 다음 후보 시도
+      if (!text && i < list.length - 1) { last = { status: 200, text: '' }; continue; }
+      return { status: 200, text, model: m };
+    } catch (_e) {
+      return { status: 502, text: raw, model: m };
+    }
+  }
+  return last;
 }
 
 Deno.serve(async (req: Request) => {
@@ -130,13 +182,13 @@ Deno.serve(async (req: Request) => {
     let r: Result;
     if (provider === 'gemini') r = await callGemini(apiKey, model, sys, user);
     else if (provider === 'claude') r = await callClaude(apiKey, model, sys, user);
-    else if (provider === 'openai') r = await callOpenAI(apiKey, model, sys, user);
+    else if (OA_COMPAT[provider]) r = await callCompat(provider, apiKey, model, sys, user);
     else return json({ ok: false, status: 400, text: '', error: 'unknown provider: ' + provider }, 200);
 
     const ok = r.status >= 200 && r.status < 300;
     // 키가 응답 본문에 섞여 나오는 경우를 대비해 그대로 되돌리지 않는다
     const text = apiKey && r.text.includes(apiKey) ? r.text.split(apiKey).join('[key]') : r.text;
-    return json({ ok, status: r.status, text, error: ok ? undefined : 'provider error' }, 200);
+    return json({ ok, status: r.status, text, model: r.model || model, error: ok ? undefined : 'provider error' }, 200);
   } catch (e) {
     return json({ ok: false, status: 0, text: '', error: String((e && (e as Error).message) || e).slice(0, 300) }, 200);
   }
