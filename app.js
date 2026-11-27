@@ -955,7 +955,7 @@ create index if not exists schedules_date_idx on public.schedules (date);
 create index if not exists memos_created_idx on public.memos (created_at desc);
 create index if not exists messages_created_idx on public.messages (created_at);`;
 
-function appUrl() { return location.href.split('#')[0]; }
+function appUrl() { return location.origin + location.pathname; }
 
 function inviteText() {
   const url = state.settings.sbUrl || '(설정에서 Supabase를 먼저 연결해 주세요)';
