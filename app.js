@@ -480,7 +480,7 @@ function renderSelects() {
   ).join('') + (active.length
     ? `<button class="chip" type="button" data-mention="전체">📣 전체 소집</button>
        <button class="chip chip-talk" type="button" data-discuss="1">🤝 합동 토론</button>`
-    : `<span class="hint">⚙️ 설정에서 사원을 켜면 여기에 나타나요</span>`);
+    : `<button class="chip" type="button" data-open-settings="1">⚙️ 사원 켜기</button>`);
 }
 
 /* ---------------------------------------------------------------- 일정 */
@@ -1697,8 +1697,9 @@ function bindEvents() {
     toast('메시지를 삭제했어요');
   });
   $('#mentionRow').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-mention], [data-discuss]');
+    const b = e.target.closest('[data-mention], [data-discuss], [data-open-settings]');
     if (!b) return;
+    if (b.dataset.openSettings) { openSettings(); return; }
     if (b.dataset.discuss) { startDiscussion(); return; }
     if (b.dataset.mention === '전체') { summonAll(); return; }
     const input = $('#chatInput');
