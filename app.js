@@ -54,7 +54,9 @@ const RETIRED_GEMINI_MODELS = new Set([
   'gemini-pro', 'gemini-pro-vision'
 ]);
 // 기본 모델이 언젠가 문을 닫아도 답이 끊기지 않게 순서대로 시도하는 후보
-const GEMINI_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest'];
+const GEMINI_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'];
+// 모델이 없거나(404) 혼잡·한도(503·429)라 잠깐 안 될 때 다음 후보로 넘어갈 상태 코드
+const GEMINI_FALLBACK_STATUS = new Set([404, 503, 429]);
 
 function sanitizeGeminiModel(raw) {
   let m = String(raw == null ? '' : raw).trim();
@@ -82,6 +84,7 @@ function googleErrorHint(status, body) {
   const b = String(body || '');
   if (/API_KEY_INVALID|API key not valid/i.test(b)) return 'Google API 키가 올바르지 않습니다. ⚙️ 설정 → Gemini 의 API 키 칸에 aistudio.google.com 에서 발급한 AIza… 키를 넣어 주세요.';
   if (status === 403) return 'Google 키 권한이 막혀 있습니다(403). 키를 발급한 프로젝트에서 Generative Language API 사용 설정을 확인해 주세요.';
+  if (status === 503) return '현재 해당 Gemini 모델에 요청이 몰려 일시적으로 혼잡합니다. 잠시 후 다시 시도하거나 다른 모델(예: gemini-3.5-flash-lite)을 선택해 주세요.';
   if (status === 429) return 'Gemini 무료 사용량 한도를 넘었습니다(429). 잠시 뒤 다시 시도해 주세요.';
   if (status === 404) return 'Gemini 모델을 찾지 못했습니다(404). 모델명 칸을 비워 두면 기본 모델로 답합니다.';
   if (/unexpected model name format/i.test(b)) return '모델명 형식이 올바르지 않습니다. 모델명은 비워 두거나 gemini-3.8-flash 처럼 정확히 적어 주세요.';
@@ -1174,8 +1177,8 @@ async function callProvider(id, requestText, customPrompt) {
         return text + note;
       }
       last = { status: r.status, text: r.text };
-      // 모델이 없을 때(404)만 다음 후보로 넘어가고, 키 오류·한도 초과는 바로 알린다
-      if (r.status === 404 && i < plan.list.length - 1) continue;
+      // 모델이 없거나(404) 혼잡·한도(503·429)일 때는 다음 후보로 넘어가고, 키 오류는 바로 알린다
+      if (GEMINI_FALLBACK_STATUS.has(r.status) && i < plan.list.length - 1) continue;
       throw new Error(googleErrorHint(r.status, r.text));
     }
     throw new Error(googleErrorHint(last.status, last.text));
