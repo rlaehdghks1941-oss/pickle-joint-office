@@ -3,7 +3,7 @@
 // 브라우저(iOS Safari)가 Google/OpenAI/Anthropic 등으로 직접 fetch 할 때 CORS·네트워크 문제로
 // "TypeError: Load failed" 가 나는 것을 막기 위해, 앱은 이 함수를 거쳐 호출한다.
 //
-// 요청(JSON): { provider: "gemini"|"claude"|"openai"|"groq"|"openrouter"|"mistral", apiKey, model, sys, user }
+// 요청(JSON): { provider: "gemini"|"claude"|"openai"|"groq"|"openrouter"|"mistral"|"cerebras"|"nvidia", apiKey, model, sys, user }
 // 응답(JSON): { ok: boolean, status: number, text: string, error?: string, model?: string }
 //   - ok=true  → text 가 곧바로 화면에 보여 줄 답변, model 은 실제로 답한 모델
 //   - ok=false → status/text 는 제공자가 돌려준 상태·본문(앱이 한국어 안내로 바꿔 보여 준다)
@@ -108,6 +108,17 @@ const OA_COMPAT: Record<string, { url: string; extra?: Record<string, string>; m
   openai: {
     url: 'https://api.openai.com/v1/chat/completions',
     models: ['gpt-4o-mini']
+  },
+  // Cerebras — 2026-11 기준 공유 추론 모델은 gpt-oss-120b, qwen-3.8-27b 두 개.
+  // 무료 체험은 결제 수단 인증 뒤 주는 5달러 크레딧(30일)이라, 키가 살아 있는 동안만 답한다.
+  cerebras: {
+    url: 'https://api.cerebras.ai/v1/chat/completions',
+    models: ['qwen-3.8-27b', 'gpt-oss-120b']
+  },
+  // NVIDIA NIM — build.nvidia.com 무료 티어(카드 불필요), OpenAI 호환이라 같은 형식으로 부른다.
+  nvidia: {
+    url: 'https://integrate.api.nvidia.com/v1/chat/completions',
+    models: ['nvidia/nemotron-3.5-lightning-30b-a3b', 'z-ai/glm-5.3-flash', 'google/gemma-3-12b-it']
   }
 };
 

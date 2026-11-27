@@ -22,11 +22,16 @@ const AI_STAFF = [
   { id: 'ai-gemini',  name: 'Gemini',  role: 'staff', kind: 'gemini',  emoji: '✨', color: '#4285f4', provider: 'Google' },
   { id: 'ai-groq',    name: 'Groq',    role: 'staff', kind: 'groq',    emoji: '⚡', color: '#ef4a26', provider: 'Groq' },
   { id: 'ai-openrouter', name: 'OpenRouter', role: 'staff', kind: 'openrouter', emoji: '🧭', color: '#8b7cf6', provider: 'OpenRouter' },
+  { id: 'ai-cerebras', name: 'Cerebras', role: 'staff', kind: 'cerebras', emoji: '🚀', color: '#f97316', provider: 'Cerebras' },
+  { id: 'ai-nvidia',  name: 'NVIDIA',  role: 'staff', kind: 'nvidia',  emoji: '🟩', color: '#76b900', provider: 'NVIDIA' },
   { id: 'ai-mistral', name: 'Mistral', role: 'staff', kind: 'mistral', emoji: '🌬️', color: '#ffa726', provider: 'Mistral' }
 ];
 
-// OpenAI 호환 제공자(Groq·OpenRouter·Mistral)는 같은 요청 형식을 쓴다
-const OA_COMPAT_IDS = { 'ai-groq': 'groq', 'ai-openrouter': 'openrouter', 'ai-mistral': 'mistral' };
+// OpenAI 호환 제공자(Groq·OpenRouter·Cerebras·NVIDIA·Mistral)는 같은 요청 형식을 쓴다
+const OA_COMPAT_IDS = {
+  'ai-groq': 'groq', 'ai-openrouter': 'openrouter', 'ai-cerebras': 'cerebras',
+  'ai-nvidia': 'nvidia', 'ai-mistral': 'mistral'
+};
 
 const AI_CFG = {
   'ai-chatgpt': { label: 'ChatGPT', keyField: 'openaiKey', modelField: 'openaiModel', model: 'gpt-4o-mini' },
@@ -34,6 +39,8 @@ const AI_CFG = {
   'ai-gemini':  { label: 'Gemini',  keyField: 'googleKey', modelField: 'googleModel', model: 'gemini-3.8-flash' },
   'ai-groq':    { label: 'Groq',    keyField: 'groqKey', modelField: 'groqModel', model: 'openai/gpt-oss-120b' },
   'ai-openrouter': { label: 'OpenRouter', keyField: 'openrouterKey', modelField: 'openrouterModel', model: 'openrouter/free' },
+  'ai-cerebras': { label: 'Cerebras', keyField: 'cerebrasKey', modelField: 'cerebrasModel', model: 'qwen-3.8-27b' },
+  'ai-nvidia': { label: 'NVIDIA', keyField: 'nvidiaKey', modelField: 'nvidiaModel', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
   'ai-mistral': { label: 'Mistral', keyField: 'mistralKey', modelField: 'mistralModel', model: 'mistral-small-latest' }
 };
 
@@ -82,7 +89,7 @@ function googleErrorHint(status, body) {
 }
 
 const STATUS_LABEL = { planned: '예정', doing: '진행 중', done: '완료' };
-const KIND_LABEL = { leader: '팀장', pickle: '피클', chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', groq: 'Groq', openrouter: 'OpenRouter', mistral: 'Mistral' };
+const KIND_LABEL = { leader: '팀장', pickle: '피클', chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', groq: 'Groq', openrouter: 'OpenRouter', cerebras: 'Cerebras', nvidia: 'NVIDIA', mistral: 'Mistral' };
 const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
 
 // 합동실 공용 백엔드 (Supabase · 무료 플랜 · Northeast Asia/서울 ap-northeast-2)
@@ -99,7 +106,11 @@ const SETTINGS_DEFAULT = {
   googleKey: '', googleModel: 'gemini-3.8-flash',
   groqKey: '', groqModel: 'openai/gpt-oss-120b',
   openrouterKey: '', openrouterModel: 'openrouter/free',
+  cerebrasKey: '', cerebrasModel: 'qwen-3.8-27b',
+  nvidiaKey: '', nvidiaModel: 'nvidia/nemotron-3.5-lightning-30b-a3b',
   mistralKey: '', mistralModel: 'mistral-small-latest',
+  // 사원 활성화: true/false 로 직접 정한 사원만 값이 있고, 값이 없는 사원은 '키가 있으면 켜짐'으로 본다.
+  enabledStaff: {},
   sbUrl: SUPABASE_DEFAULT.url, sbKey: SUPABASE_DEFAULT.key
 };
 
@@ -165,12 +176,31 @@ function leader() {
     kind: 'leader', emoji: '👔', color: '#22394a', status: 'online'
   };
 }
-function members() { return [leader(), ...state.pickles, ...AI_STAFF]; }
-function memberById(id) { return members().find((m) => m.id === id) || null; }
+function members() { return [leader(), ...state.pickles, ...activeAIStaff()]; }
+// 꺼 놓은 사원의 예전 메시지·일정도 이름표를 읽어야 하므로, 찾기는 전체 AI 사원까지 본다
+function memberById(id) {
+  return members().find((m) => m.id === id) || AI_STAFF.find((m) => m.id === id) || null;
+}
 function hasKey(id) { const c = AI_CFG[id]; return !!(c && (state.settings[c.keyField] || '').trim()); }
+
+// 사원 활성화(대화창에 표시)
+// 설정에서 직접 켜고 끈 값이 있으면 그것을 따르고, 정한 적이 없으면 '키가 있으면 표시'다.
+// (키를 넣은 사원은 그대로 보이고, 키 없는 사원은 명부·멘션·드롭다운에서 빠져 방이 깔끔해진다)
+function isStaffEnabled(id) {
+  const map = state.settings.enabledStaff || {};
+  const v = map[id];
+  if (v === true || v === false) return v;
+  return hasKey(id);
+}
+function activeAIStaff() { return AI_STAFF.filter((m) => isStaffEnabled(m.id)); }
+function setStaffEnabled(id, on) {
+  if (!state.settings.enabledStaff) state.settings.enabledStaff = {};
+  state.settings.enabledStaff[id] = !!on;
+}
+
 function staffStatus(m) {
   if (m.role === 'leader') return 'online';
-  if (AI_CFG[m.id]) return hasKey(m.id) ? 'ready' : 'off';
+  if (AI_CFG[m.id]) return isStaffEnabled(m.id) && hasKey(m.id) ? 'ready' : 'off';
   return 'ready';
 }
 
@@ -182,6 +212,10 @@ function loadLocal() {
   if (!state.settings.sbKey) state.settings.sbKey = SUPABASE_DEFAULT.key;
   // 예전 기본값(gemini-2.0-flash 등)이나 잘못 입력된 모델명이 저장돼 있으면 지금 기본값으로 되돌린다
   state.settings.googleModel = sanitizeGeminiModel(state.settings.googleModel) || AI_CFG['ai-gemini'].model;
+  // 사원 활성화 값은 객체로만 쓴다(예전 저장값이 깨져 있어도 초기화)
+  if (!state.settings.enabledStaff || typeof state.settings.enabledStaff !== 'object' || Array.isArray(state.settings.enabledStaff)) {
+    state.settings.enabledStaff = {};
+  }
   state.memos = safeParse(LS.memos, []);
   state.schedules = safeParse(LS.schedules, []);
   state.messages = safeParse(LS.messages, []);
@@ -274,7 +308,8 @@ function disconnectSupabase() {
 
 async function pushMembers() {
   if (!state.sb.on) return;
-  const rows = members().map((m) => ({
+  // 명부 참고용 표에는 꺼 둔 AI 사원도 status 'off' 로 올린다(다른 피클이 누가 있는지 볼 수 있게)
+  const rows = [leader(), ...state.pickles, ...AI_STAFF].map((m) => ({
     id: m.id, name: m.name, role: m.role, kind: m.kind,
     emoji: m.emoji, color: m.color, status: staffStatus(m)
   }));
@@ -438,10 +473,13 @@ function renderSelects() {
   $('#memoFilter').innerHTML = [mchip('all', '전체', state.ui.memoFilter === 'all')]
     .concat(members().map((m) => mchip(m.id, `${esc(m.emoji)} ${esc(m.name)}`, state.ui.memoFilter === m.id))).join('');
 
-  // 멘션 칩
-  $('#mentionRow').innerHTML = AI_STAFF.map((m) =>
+  // 멘션 칩 — 켜 둔 사원만 보인다(꺼진 사원은 명부·칩·전체 소집에서 빠진다)
+  const active = activeAIStaff();
+  $('#mentionRow').innerHTML = active.map((m) =>
     `<button class="chip" type="button" data-mention="${esc(m.name)}" style="border-color:${esc(m.color)}55">${esc(m.emoji)} @${esc(m.name)}</button>`
-  ).join('') + `<button class="chip" type="button" data-mention="전체">📣 전체 소집</button>`;
+  ).join('') + (active.length
+    ? `<button class="chip" type="button" data-mention="전체">📣 전체 소집</button>`
+    : `<span class="hint">⚙️ 설정에서 사원을 켜면 여기에 나타나요</span>`);
 }
 
 /* ---------------------------------------------------------------- 일정 */
@@ -541,7 +579,16 @@ function openScheduleModal(id, presetDate) {
   $('#schedTime').value = item ? (item.time || '') : '';
   $('#schedStatus').value = item ? item.status : 'planned';
   const who = item ? item.assignee_id : 'leader';
-  if (members().some((m) => m.id === who)) $('#schedAssignee').value = who;
+  // 담당 사원을 꺼 둔 경우에도 수정할 때 담당자가 팀장으로 바뀌지 않도록 그 사원을 한 줄 넣어 둔다
+  const sel = $('#schedAssignee');
+  if (who && !members().some((m) => m.id === who)) {
+    const extra = memberById(who) || { id: who, name: item.assignee_name || '이전 담당', emoji: item.assignee_emoji || '🙂' };
+    const opt = document.createElement('option');
+    opt.value = who;
+    opt.textContent = `${extra.emoji || '🙂'} ${extra.name} (꺼짐)`;
+    sel.appendChild(opt);
+  }
+  if (members().some((m) => m.id === who) || (item && who)) sel.value = who;
   $('#schedNote').value = item ? (item.note || '') : '';
   $('#btnDeleteSchedule').classList.toggle('hidden', !item);
   openModal('scheduleModal');
@@ -645,9 +692,13 @@ function renderChat() {
 
   let html = '';
   if (!msgs.length) {
+    const names = activeAIStaff().map((m) => `<b>@${esc(m.name)}</b>`).join('·');
     html += `<div class="msg is-system"><div class="msg-bubble">🏢 <b>합동실</b>에 오신 걸 환영합니다.<br/>
-      팀장님은 사원들에게 일을 나눠 주고, <b>@ChatGPT</b>·<b>@Claude</b>·<b>@Gemini</b>·<b>@Groq</b>·<b>@OpenRouter</b>·<b>@Mistral</b>를 부르면 그 자리에서 답합니다.<br/>
-      다른 피클은 <b>🔗 연동 가이드</b>의 방법으로 이 방과 보드에 함께할 수 있어요.</div></div>`;
+      ${names
+        ? `팀장님은 사원들에게 일을 나눠 주고, ${names} 를 부르면 그 자리에서 답합니다.`
+        : '아직 켜 둔 AI 사원이 없어요. <b>⚙️ 설정</b>에서 쓰고 싶은 사원을 켜면 여기서 부를 수 있어요.'}<br/>
+      다른 피클은 <b>🔗 연동 가이드</b>의 방법으로 이 방과 보드에 함께할 수 있어요.<br/>
+      마음에 들지 않는 메시지는 말풍선의 <b>×</b> 로 지울 수 있어요.</div></div>`;
   }
   for (const msg of msgs) html += messageHTML(msg);
   for (const id of state.typing) {
@@ -657,10 +708,13 @@ function renderChat() {
   log.innerHTML = html;
 
   const sub = $('#chatSub');
-  const ready = AI_STAFF.filter((m) => hasKey(m.id)).map((m) => m.name);
-  sub.textContent = ready.length
-    ? `API 키 연결됨: ${ready.join(' · ')}${ready.length < AI_STAFF.length ? ' · 나머지는 데모 응답' : ''}`
-    : '키가 없으면 데모 응답으로 대화를 연습할 수 있어요';
+  const active = activeAIStaff();
+  const ready = active.filter((m) => hasKey(m.id)).map((m) => m.name);
+  sub.textContent = !active.length
+    ? '⚙️ 설정에서 AI 사원을 켜면 이 방에서 부를 수 있어요'
+    : ready.length
+      ? `API 키 연결됨: ${ready.join(' · ')}${ready.length < active.length ? ' · 나머지는 데모 응답' : ''}`
+      : '켜 둔 사원에 키가 없어 데모 응답으로 대화를 연습할 수 있어요';
 
   if (nearBottom) log.scrollTop = log.scrollHeight;
 }
@@ -676,6 +730,7 @@ function messageHTML(m) {
       <div class="msg-head">
         <span class="msg-name">${esc(m.author_name || '사원')}${isLeader ? ' <span class="badge badge-leader">팀장</span>' : ' <span class="badge badge-staff">사원</span>'}</span>
         <span class="msg-time">${esc(clock(m.created_at))}</span>
+        <button class="msg-del" type="button" data-del-msg="${esc(m.id)}" title="이 메시지 지우기" aria-label="메시지 삭제">×</button>
       </div>
       <div class="msg-bubble">${esc(m.text)}</div>
     </div>
@@ -714,6 +769,8 @@ function detectMentions(text) {
   if (/@\s*(gemini|제미나이)/i.test(t)) ids.push('ai-gemini');
   if (/@\s*(groq|그록|그로크)/i.test(t)) ids.push('ai-groq');
   if (/@\s*(openrouter|오픈라우터)/i.test(t)) ids.push('ai-openrouter');
+  if (/@\s*(cerebras|세레브라스|세레브라)/i.test(t)) ids.push('ai-cerebras');
+  if (/@\s*(nvidia|엔비디아)/i.test(t)) ids.push('ai-nvidia');
   if (/@\s*(mistral|미스트랄)/i.test(t)) ids.push('ai-mistral');
   return ids;
 }
@@ -723,8 +780,13 @@ async function sendChat(rawText) {
   if (!text) return;
   $('#chatInput').value = '';
   autoGrow($('#chatInput'));
-  const targets = detectMentions(text);
+  const found = detectMentions(text);
+  const targets = found.filter(isStaffEnabled);
   await postMessage({ text, author: leader() });
+  if (found.length && !targets.length) {
+    toast('꺼 둔 사원이에요 · ⚙️ 설정에서 켜면 답해요');
+    return;
+  }
   if (targets.length) invokeStaff(targets, text);
 }
 
@@ -732,16 +794,25 @@ async function summonAll() {
   const box = $('#chatInput');
   const typed = box.value.trim();
   const text = typed || '📣 전체 소집합니다. 각자 담당 관점에서 지금 보드 기준으로 확인할 일과 제안을 한 번씩 말해 주세요.';
+  const targets = summonTargets();
+  if (!targets.length) {
+    // 켜 둔 사원이 없으면 부를 상대가 없다 → 빈 소집 메시지를 남기지 않는다
+    toast('⚙️ 설정에서 AI 사원을 먼저 켜 주세요');
+    openSettings();
+    return;
+  }
   box.value = '';
   autoGrow(box);
   await postMessage({ text, author: leader() });
-  invokeStaff(summonTargets(), text);
+  invokeStaff(targets, text);
 }
 
-// 키를 넣은 사원만 부른다(아무도 없으면 전원 — 데모 응답으로 대화 연습)
+// 전체 소집은 '켜 둔 사원'만 부른다(꺼 둔 사원은 빠진다).
+// 켜 둔 사원에 키가 하나도 없으면 그 사원들로 데모 응답을 보여 준다.
 function summonTargets() {
-  const ready = AI_STAFF.filter((m) => hasKey(m.id)).map((m) => m.id);
-  return ready.length ? ready : AI_STAFF.map((m) => m.id);
+  const active = activeAIStaff().map((m) => m.id);
+  const ready = active.filter((id) => hasKey(id));
+  return ready.length ? ready : active;
 }
 
 function boardSummary() {
@@ -869,6 +940,8 @@ const OA_COMPAT_URL = {
   openai: 'https://api.openai.com/v1/chat/completions',
   groq: 'https://api.groq.com/openai/v1/chat/completions',
   openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+  cerebras: 'https://api.cerebras.ai/v1/chat/completions',
+  nvidia: 'https://integrate.api.nvidia.com/v1/chat/completions',
   mistral: 'https://api.mistral.ai/v1/chat/completions'
 };
 
@@ -976,16 +1049,26 @@ async function callProvider(id, requestText) {
     throw new Error(googleErrorHint(last.status, last.text));
   }
 
-  // Groq · OpenRouter · Mistral (OpenAI 호환)
+  // Groq · OpenRouter · Cerebras · NVIDIA · Mistral (OpenAI 호환)
   if (OA_COMPAT_IDS[id]) {
     const key = (state.settings[cfg.keyField] || '').trim();
     const r = await askAI({ provider: OA_COMPAT_IDS[id], apiKey: key, model, sys, user });
-    if (!r.ok) throw new Error(cfg.label + ' ' + r.status + ' ' + String(r.text || r.error || '').replace(/\s+/g, ' ').slice(0, 200));
+    if (!r.ok) throw new Error(compatErrorHint(cfg.label, r.status, r.text || r.error));
     const text = String(r.text || '').trim();
     const note = (r.model && r.model !== model) ? `\n\n(설정한 모델 '${model}'을(를) 쓸 수 없어 '${r.model}'(으)로 답했어요.)` : '';
     return text + note;
   }
   return '';
+}
+
+// OpenAI 호환 사원이 돌려준 오류를 사람이 읽기 쉬운 한국어로 바꾼다
+function compatErrorHint(label, status, body) {
+  const b = String(body || '').replace(/\s+/g, ' ').trim();
+  if (status === 401 || status === 403) return `${label} API 키가 올바르지 않거나 권한이 없어요. ⚙️ 설정에서 키를 다시 확인해 주세요.`;
+  if (status === 402 || /insufficient|credit|quota|billing|payment/i.test(b)) return `${label} 무료 크레딧·한도를 다 썼어요(${status}). 제공자 콘솔에서 크레딧이나 결제 상태를 확인해 주세요.`;
+  if (status === 429) return `${label} 무료 사용량 한도를 넘었어요(429). 잠시 뒤 다시 시도해 주세요.`;
+  if (status === 404) return `${label} 모델을 찾지 못했어요(404). 모델명을 비우거나 제공자 콘솔의 현행 모델명으로 바꿔 주세요.`;
+  return `${label} ${status} ${b.slice(0, 200)}`;
 }
 
 /* ---------------------------------------------------------------- 모달 */
@@ -1022,13 +1105,46 @@ function openSettings() {
   $('#setGroqModel').value = state.settings.groqModel || '';
   $('#setOpenrouterKey').value = state.settings.openrouterKey || '';
   $('#setOpenrouterModel').value = state.settings.openrouterModel || '';
+  $('#setCerebrasKey').value = state.settings.cerebrasKey || '';
+  $('#setCerebrasModel').value = state.settings.cerebrasModel || '';
+  $('#setNvidiaKey').value = state.settings.nvidiaKey || '';
+  $('#setNvidiaModel').value = state.settings.nvidiaModel || '';
   $('#setMistralKey').value = state.settings.mistralKey || '';
   $('#setMistralModel').value = state.settings.mistralModel || '';
   $('#setSbUrl').value = state.settings.sbUrl || '';
   $('#setSbKey').value = state.settings.sbKey || '';
   setSbStatus(state.sb.on ? 'ok' : '', state.sb.on ? '연결됨' : '아직 연결되지 않았어요.');
   renderPickleList();
+  renderStaffToggles();
   openModal('settingsModal');
+}
+
+// 설정의 사워 카드에 있는 '대화창에 표시' 스위치를 현재 상태로 맞춘다
+function renderStaffToggles() {
+  $$('[data-staff-toggle]').forEach((cb) => {
+    cb.checked = isStaffEnabled(cb.dataset.staffToggle);
+    const card = cb.closest('.key-card');
+    if (card) card.classList.toggle('is-enabled', cb.checked);
+  });
+  updateStaffCount();
+}
+
+function updateStaffCount() {
+  const el = $('#staffCount');
+  if (!el) return;
+  const active = activeAIStaff();
+  const keyed = active.filter((m) => hasKey(m.id)).length;
+  el.textContent = `표시 중 ${active.length}명 · 키 연결 ${keyed}명`;
+}
+
+// '키 있는 사원만' / '모두 켜기' / '모두 숨기기'
+function applyStaffPreset(kind) {
+  for (const m of AI_STAFF) setStaffEnabled(m.id, kind === 'all' ? true : (kind === 'keyed' ? hasKey(m.id) : false));
+  saveSettings();
+  renderStaffToggles();
+  renderAll();
+  if (state.sb.on) pushMembers();
+  toast(kind === 'all' ? '모든 사원을 대화창에 표시해요' : kind === 'keyed' ? '키가 있는 사원만 표시해요' : '모든 사원을 숨겼어요');
 }
 
 function renderPickleList() {
@@ -1068,16 +1184,20 @@ async function saveSettingsFromForm() {
   state.settings.sbUrl = $('#setSbUrl').value.trim();
   state.settings.sbKey = $('#setSbKey').value.trim();
 
-  // Groq · OpenRouter · Mistral (모델명를 비우면 기본값으로 되돌린다)
+  // Groq · OpenRouter · Cerebras · NVIDIA · Mistral (모델명을 비우면 기본값으로 되돌린다)
   for (const [id, keyEl, modelEl, def] of [
     ['ai-groq', '#setGroqKey', '#setGroqModel', AI_CFG['ai-groq'].model],
     ['ai-openrouter', '#setOpenrouterKey', '#setOpenrouterModel', AI_CFG['ai-openrouter'].model],
+    ['ai-cerebras', '#setCerebrasKey', '#setCerebrasModel', AI_CFG['ai-cerebras'].model],
+    ['ai-nvidia', '#setNvidiaKey', '#setNvidiaModel', AI_CFG['ai-nvidia'].model],
     ['ai-mistral', '#setMistralKey', '#setMistralModel', AI_CFG['ai-mistral'].model]
   ]) {
     const cfg = AI_CFG[id];
     state.settings[cfg.keyField] = $(keyEl).value.trim();
     state.settings[cfg.modelField] = $(modelEl).value.trim() || def;
   }
+  // 사원 활성화 스위치(이 값은 스위치를 건드리는 즉시 저장되지만, 저장 버튼으로도 한번 더 맞춰 둔다)
+  $$('[data-staff-toggle]').forEach((cb) => setStaffEnabled(cb.dataset.staffToggle, cb.checked));
   saveSettings();
 
   const nowSb = JSON.stringify([state.settings.sbUrl, state.settings.sbKey]);
@@ -1432,6 +1552,17 @@ function bindEvents() {
   });
   $('#chatInput').addEventListener('input', (e) => autoGrow(e.target));
   $('#btnSummonAll').addEventListener('click', summonAll);
+  // 말풍선의 × — 잘못 온 오류 메시지 같은 것을 기기·서버 양쪽에서 지운다
+  $('#chatLog').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-del-msg]');
+    if (!btn) return;
+    const id = btn.dataset.delMsg;
+    const msg = state.messages.find((m) => m.id === id);
+    if (!msg) return;
+    if (!confirm('이 메시지를 삭제할까요? 다른 기기에서도 함께 사라져요.')) return;
+    await dbDelete('messages', id);
+    toast('메시지를 삭제했어요');
+  });
   $('#mentionRow').addEventListener('click', (e) => {
     const b = e.target.closest('[data-mention]');
     if (!b) return;
@@ -1446,6 +1577,21 @@ function bindEvents() {
   // 설정
   $('#btnSettings').addEventListener('click', openSettings);
   $('#btnSaveSettings').addEventListener('click', saveSettingsFromForm);
+  // 사원 활성화 스위치는 누르는 즉시 반영·저장한다(키 입력과 달리 저장 버튼을 기다리지 않음)
+  $('#settingsModal').addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-staff-toggle]');
+    if (!cb) return;
+    setStaffEnabled(cb.dataset.staffToggle, cb.checked);
+    saveSettings();
+    const card = cb.closest('.key-card');
+    if (card) card.classList.toggle('is-enabled', cb.checked);
+    updateStaffCount();
+    renderAll();
+    if (state.sb.on) pushMembers();
+  });
+  $('#btnOnlyKeyed').addEventListener('click', () => applyStaffPreset('keyed'));
+  $('#btnEnableAll').addEventListener('click', () => applyStaffPreset('all'));
+  $('#btnHideAll').addEventListener('click', () => applyStaffPreset('none'));
   $('#btnAddPickle').addEventListener('click', () => {
     const name = $('#newPickleName').value.trim();
     if (!name) { $('#newPickleName').focus(); return; }

@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#f6f1e8" />
 <title>합동실 · AI 사원 합동 오피스</title>
-<meta name="description" content="팀장과 AI 사원(피클·ChatGPT·Claude·Gemini·Groq·OpenRouter·Mistral)이 함께 쓰는 공유 일정·메모·회의실 웹앱" />
+<meta name="description" content="팀장과 AI 사원(피클·ChatGPT·Claude·Gemini·Groq·OpenRouter·Cerebras·NVIDIA·Mistral)이 함께 쓰는 공유 일정·메모·회의실 웹앱" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23223a4a'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle'%3E%F0%9F%8F%A2%3C/text%3E%3C/svg%3E" />
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
-<link rel="stylesheet" href="styles.css?v=9" />
+<link rel="stylesheet" href="styles.css?v=10" />
 </head>
 <body>
 
@@ -206,10 +206,20 @@
       </section>
 
       <section class="set-block">
-        <h3>🔑 AI 사원 API 키 <span class="tag-soft">이 브라우저에만 저장</span></h3>
-        <p class="note">키를 넣으면 회의실에서 <b>@ChatGPT</b>·<b>@Claude</b>·<b>@Gemini</b>·<b>@Groq</b>·<b>@OpenRouter</b>·<b>@Mistral</b>가 실제로 답합니다. 키는 이 기기의 브라우저 저장소에만 보관되고 GitHub나 다른 사람에게 전송되지 않아요. 필요한 사원의 키만 넣으면 됩니다.</p>
+        <h3>🔑 AI 사원 API 키 · 활성화 <span class="tag-soft">이 브라우저에만 저장</span></h3>
+        <p class="note">키를 넣으면 회의실에서 <b>@ChatGPT</b>·<b>@Claude</b>·<b>@Gemini</b>·<b>@Groq</b>·<b>@OpenRouter</b>·<b>@Cerebras</b>·<b>@NVIDIA</b>·<b>@Mistral</b> 가 실제로 답합니다. 키는 이 기기의 브라우저 저장소에만 보관되고 GitHub나 다른 사람에게 전송되지 않아요. 필요한 사원의 키만 넣으면 됩니다.</p>
+        <div class="toggle-tools">
+          <strong>대화창에 보일 사원</strong>
+          <button class="btn btn-tiny btn-ghost" id="btnOnlyKeyed" type="button">키 있는 사원만</button>
+          <button class="btn btn-tiny btn-ghost" id="btnEnableAll" type="button">모두 켜기</button>
+          <button class="btn btn-tiny btn-ghost" id="btnHideAll" type="button">모두 숨기기</button>
+          <span class="hint" id="staffCount"></span>
+        </div>
+        <p class="note">각 카드 오른쪽 <b>표시</b> 스위치를 끄면 그 사원은 명부·멘션 버튼·작성자 목록·전체 소집에서 빠지고, 다시 켜면 나타납니다. 사원을 꺼도 이미 남긴 메시지는 그대로이고, 말풍선의 <b>×</b> 로 하나씩 지울 수 있어요.</p>
         <div class="key-card">
-          <div class="key-head"><span class="dot" style="background:#10a37f"></span><strong>ChatGPT (OpenAI)</strong></div>
+          <div class="key-head"><span class="dot" style="background:#10a37f"></span><strong>ChatGPT (OpenAI)</strong>
+            <label class="staff-toggle" title="대화창에 표시"><span>표시</span><input type="checkbox" data-staff-toggle="ai-chatgpt" /><span class="track"><span class="knob"></span></span></label>
+          </div>
           <label class="key-field">
             <span>API 키</span>
             <input id="setOpenaiKey" class="input" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false" />
@@ -220,7 +230,9 @@
           </label>
         </div>
         <div class="key-card">
-          <div class="key-head"><span class="dot" style="background:#d97757"></span><strong>Claude (Anthropic)</strong></div>
+          <div class="key-head"><span class="dot" style="background:#d97757"></span><strong>Claude (Anthropic)</strong>
+            <label class="staff-toggle" title="대화창에 표시"><span>표시</span><input type="checkbox" data-staff-toggle="ai-claude" /><span class="track"><span class="knob"></span></span></label>
+          </div>
           <label class="key-field">
             <span>API 키</span>
             <input id="setAnthropicKey" class="input" type="password" placeholder="sk-ant-..." autocomplete="off" spellcheck="false" />
@@ -231,7 +243,9 @@
           </label>
         </div>
         <div class="key-card">
-          <div class="key-head"><span class="dot" style="background:#4285f4"></span><strong>Gemini (Google)</strong></div>
+          <div class="key-head"><span class="dot" style="background:#4285f4"></span><strong>Gemini (Google)</strong>
+            <label class="staff-toggle" title="대화창에 표시"><span>표시</span><input type="checkbox" data-staff-toggle="ai-gemini" /><span class="track"><span class="knob"></span></span></label>
+          </div>
           <label class="key-field">
             <span>API 키</span>
             <input id="setGoogleKey" class="input" type="password" placeholder="AIza..." autocomplete="off" spellcheck="false" />
@@ -243,7 +257,9 @@
           <p class="key-hint">모델명에 <code>models/</code> 를 붙이거나 API 키를 넣으면 Google 이 거절해요. 비워 두면 기본 모델로 답합니다.</p>
         </div>
         <div class="key-card">
-          <div class="key-head"><span class="dot" style="background:#ef4a26"></span><strong>Groq <span class="tag-soft">무료 한도 큼</span></strong></div>
+          <div class="key-head"><span class="dot" style="background:#ef4a26"></span><strong>Groq <span class="tag-soft">무료 한도 큼</span></strong>
+            <label class="staff-toggle" title="대화창에 표시"><span>표시</span><input type="checkbox" data-staff-toggle="ai-groq" /><span class="track"><span class="knob"></span></span></label>
+          </div>
           <label class="key-field">
             <span>API 키</span>
             <input id="setGroqKey" class="input" type="password" placeholder="gsk_..." autocomplete="off" spellcheck="false" />
@@ -255,7 +271,9 @@
           <p class="key-hint">console.groq.com/keys 에서 발급합니다. Llama 3.3 모델은 2026-08 종료되어 gpt-oss 계열을 기본으로 씁니다.</p>
         </div>
         <div class="key-card">
-          <div class="key-head"><span class="dot" style="background:#8b7cf6"></span><strong>OpenRouter <span class="tag-soft">여러 모델 한 키로</span></strong></div>
+          <div class="key-head"><span class="dot" style="background:#8b7cf6"></span><strong>OpenRouter <span class="tag-soft">여러 모델 한 키로</span></strong>
+            <label class="staff-toggle" title="대화창에 표시"><span>표시</span><input type="checkbox" data-staff-toggle="ai-openrouter" /><span class="track"><span class="knob"></span></span></label>
+          </div>
           <label class="key-field">
             <span>API 키</span>
             <input id="setOpenrouterKey" class="input" type="password" placeholder="sk-or-..." autocomplete="off" spellcheck="false" />
@@ -267,7 +285,37 @@
           <p class="key-hint">openrouter.ai/keys 에서 발급합니다. <code>openrouter/free</code> 는 무료 모델로 자동 연결되고, <code>:free</code> 가 붙은 모델명을 직접 넣어도 됩니다.</p>
         </div>
         <div class="key-card">
-          <div class="key-head"><span class="dot" style="background:#ffa726"></span><strong>Mistral</strong></div>
+          <div class="key-head"><span class="dot" style="background:#f97316"></span><strong>Cerebras <span class="tag-soft">빠른 추론</span></strong>
+            <label class="staff-toggle" title="대화창에 표시"><span>표시</span><input type="checkbox" data-staff-toggle="ai-cerebras" /><span class="track"><span class="knob"></span></span></label>
+          </div>
+          <label class="key-field">
+            <span>API 키</span>
+            <input id="setCerebrasKey" class="input" type="password" placeholder="csk-..." autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="key-field">
+            <span>모델명 · 기본값 그대로 두셔도 돼요</span>
+            <input id="setCerebrasModel" class="input input-model" type="text" placeholder="비워 두면 qwen-3.8-27b" />
+          </label>
+          <p class="key-hint">cloud.cerebras.ai 에서 발급합니다. 2026-11 기준 카드 없이 쓰는 영구 무료 티어는 없고, <b>결제 수단 인증 뒤 주는 5달러 체험 크레딧(30일 만료)</b>으로만 API가 열립니다. 현재 모델은 <code>qwen-3.8-27b</code>·<code>gpt-oss-120b</code> 두 개예요.</p>
+        </div>
+        <div class="key-card">
+          <div class="key-head"><span class="dot" style="background:#76b900"></span><strong>NVIDIA <span class="tag-soft">무료·카드 불필요</span></strong>
+            <label class="staff-toggle" title="대화창에 표시"><span>표시</span><input type="checkbox" data-staff-toggle="ai-nvidia" /><span class="track"><span class="knob"></span></span></label>
+          </div>
+          <label class="key-field">
+            <span>API 키</span>
+            <input id="setNvidiaKey" class="input" type="password" placeholder="nvapi-..." autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="key-field">
+            <span>모델명 · 기본값 그대로 두셔도 돼요</span>
+            <input id="setNvidiaModel" class="input input-model" type="text" placeholder="비워 두면 nvidia/nemotron-3.5-lightning-30b-a3b" />
+          </label>
+          <p class="key-hint">build.nvidia.com/settings 에서 무료 키를 받습니다. NVIDIA NIM 무료 티어는 카드 없이 쓸 수 있고(분당 약 40회·하루 10,000회), 모델명이 바뀌면 nemotron·glm·gemma 순서로 자동 대체를 시도해요.</p>
+        </div>
+        <div class="key-card">
+          <div class="key-head"><span class="dot" style="background:#ffa726"></span><strong>Mistral</strong>
+            <label class="staff-toggle" title="대화창에 표시"><span>표시</span><input type="checkbox" data-staff-toggle="ai-mistral" /><span class="track"><span class="knob"></span></span></label>
+          </div>
           <label class="key-field">
             <span>API 키</span>
             <input id="setMistralKey" class="input" type="password" placeholder="..." autocomplete="off" spellcheck="false" />
@@ -379,6 +427,6 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>
