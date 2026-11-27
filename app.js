@@ -31,12 +31,19 @@ const STATUS_LABEL = { planned: '예정', doing: '진행 중', done: '완료' };
 const KIND_LABEL = { leader: '팀장', pickle: '피클', chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' };
 const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
 
+// 합동실 공용 백엔드 (Supabase · 무료 플랜 · Northeast Asia/서울 ap-northeast-2)
+// 아래 두 값은 공개용 키입니다(anon/publishable). service_role 키는 절대 넣지 마세요.
+const SUPABASE_DEFAULT = {
+  url: 'https://rjidlzdvsfzyjkojjdfa.supabase.co',
+  key: 'sb_publishable_iY4kftHEdDJ5MgGgeLgKxQ_pp33KAen'
+};
+
 const SETTINGS_DEFAULT = {
   leaderName: '김동환',
   openaiKey: '', openaiModel: 'gpt-4o-mini',
   anthropicKey: '', anthropicModel: 'claude-3-5-haiku-latest',
   googleKey: '', googleModel: 'gemini-2.0-flash',
-  sbUrl: '', sbKey: ''
+  sbUrl: SUPABASE_DEFAULT.url, sbKey: SUPABASE_DEFAULT.key
 };
 
 const TABLES = ['memos', 'schedules', 'messages'];
@@ -113,6 +120,9 @@ function staffStatus(m) {
 /* ---------------------------------------------------------------- 저장 */
 function loadLocal() {
   try { state.settings = { ...SETTINGS_DEFAULT, ...(JSON.parse(localStorage.getItem(LS.settings) || '{}')) }; } catch (e) { /* ignore */ }
+  // 예전에 빈 값으로 저장된 기기도 공용 보드에 바로 붙도록 기본값을 채워 준다
+  if (!state.settings.sbUrl) state.settings.sbUrl = SUPABASE_DEFAULT.url;
+  if (!state.settings.sbKey) state.settings.sbKey = SUPABASE_DEFAULT.key;
   state.memos = safeParse(LS.memos, []);
   state.schedules = safeParse(LS.schedules, []);
   state.messages = safeParse(LS.messages, []);

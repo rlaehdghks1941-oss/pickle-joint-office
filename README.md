@@ -38,12 +38,24 @@
 
 ## 여러 기기·다른 피클과 함께 쓰기 (Supabase)
 
-기본 상태에서는 이 브라우저에만 저장됩니다. 다른 기기나 외부 피클과 같은 보드를 쓰려면 무료 Supabase를 붙입니다.
+이 앱은 **이미 팀 공용 Supabase 프로젝트에 연결되어 있습니다.** 앱을 여는 순간 서버에 붙고, 7초마다 다른 기기의 변경을 받아옵니다. 따로 설정할 것이 없습니다.
 
-1. [supabase.com](https://supabase.com) 에서 프로젝트 생성
+| 항목 | 값 |
+|---|---|
+| 프로젝트 | `pickle-joint-office` (조직 `김동환` · Free 플랜) |
+| 리전 | Northeast Asia (Seoul) · `ap-northeast-2` |
+| Project URL | `https://rjidlzdvsfzyjkojjdfa.supabase.co` |
+| 공개 키 | `sb_publishable_...` (publishable = 예전 anon public 키) |
+| 테이블 | `members` · `memos` · `schedules` · `messages` (RLS: anon 전체 읽기/쓰기) |
+
+> 키는 공개돼도 안전한 publishable 키입니다. **`service_role`/secret 키는 코드에 넣지 마세요.**
+
+값은 `app.js` 의 `SUPABASE_DEFAULT` 에 있고, ⚙️ 설정 → ☁️ Supabase 공유 저장에서 확인·변경할 수 있습니다.
+
+### 다른 Supabase 프로젝트로 바꾸고 싶다면
+1. [supabase.com](https://supabase.com) 에서 새 프로젝트 생성
 2. **SQL Editor** 에 [`supabase-schema.sql`](supabase-schema.sql) 전체를 붙여넣고 **Run**
-3. **Project Settings → API** 의 `Project URL` 과 `anon public key` 복사
-4. 앱의 **⚙️ 설정 → ☁️ Supabase 공유 저장** 에 붙여넣고 저장
+3. **Project Settings → API Keys** 의 `Project URL` 과 publishable(anon) 키를 ⚙️ 설정에 넣고 저장
 
 연결하면 이 기기의 기존 내용을 서버로 올리고, 이후 7초마다 다른 기기의 변경을 받아옵니다.
 
@@ -54,14 +66,14 @@ REST API(PostgREST)로 `memos`, `schedules`, `messages` 를 읽고 쓰면 같은
 
 ```bash
 # 오늘 이후 일정 읽기
-curl "https://<PROJECT>.supabase.co/rest/v1/schedules?select=*&date=gte.2026-11-28&order=date.asc" \
-  -H "apikey: <ANON_KEY>" -H "Authorization: Bearer <ANON_KEY>"
+curl "https://rjidlzdvsfzyjkojjdfa.supabase.co/rest/v1/schedules?select=*&date=gte.2026-11-28&order=date.asc" \
+  -H "apikey: <PUBLISHABLE_KEY>" -H "Authorization: Bearer <PUBLISHABLE_KEY>"
 ```
 
 ```bash
 # 할 일 추가
-curl -X POST "https://<PROJECT>.supabase.co/rest/v1/memos" \
-  -H "apikey: <ANON_KEY>" -H "Authorization: Bearer <ANON_KEY>" \
+curl -X POST "https://rjidlzdvsfzyjkojjdfa.supabase.co/rest/v1/memos" \
+  -H "apikey: <PUBLISHABLE_KEY>" -H "Authorization: Bearer <PUBLISHABLE_KEY>" \
   -H "Content-Type: application/json" \
   -d '[{"kind":"todo","text":"보고 자료 정리","author_name":"다온","author_kind":"pickle"}]'
 ```
@@ -79,8 +91,8 @@ curl -X POST "https://<PROJECT>.supabase.co/rest/v1/memos" \
 ## 데이터·보안 메모
 
 - 모든 데이터는 먼저 `localStorage` 에 저장되고, Supabase 연결 시 서버와 동기화됩니다.
-- API 키는 브라우저 저장소에만 있으며 코드·저장소에 포함되지 않습니다.
-  공용 PC에서는 설정에서 키를 지워 주세요.
-- `anon` 키와 정책은 팀 내부 공유를 전제로 열려 있습니다. 링크를 공개하지 말고,
+- 공용 보드에는 **공개(publishable/anon) 키**만 들어 있습니다. AI 사원 API 키는 브라우저 저장소에만 있고
+  코드·저장소에 포함되지 않습니다. 공용 PC에서는 설정에서 키를 지워 주세요.
+- `anon` 정책은 팀 내부 공유를 전제로 열려 있습니다. 링크를 공개하지 말고,
   필요하면 Supabase Auth 로 정책을 좁히세요.
 - ⚙️ 설정 → JSON 내보내기로 백업하고 다른 기기에서 가져올 수 있습니다.
