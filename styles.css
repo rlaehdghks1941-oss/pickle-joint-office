@@ -384,6 +384,7 @@ button{font-family:inherit;}
 .pickle-row .rm:hover{color:var(--danger);}
 .add-row{display:flex;gap:6px;align-items:center;}
 .add-row .input{flex:1;}
+.add-row .input-emoji{flex:0 0 62px;width:62px;text-align:center;}
 
 /* ---------- 가이드 ---------- */
 .guide-pane{display:none;flex-direction:column;gap:10px;}
