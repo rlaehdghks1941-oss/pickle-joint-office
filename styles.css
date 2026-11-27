@@ -185,7 +185,7 @@ button{font-family:inherit;}
 .chip{
   border:1px solid var(--line);background:var(--paper);color:var(--ink-2);
   border-radius:999px;padding:5px 11px;font-size:12px;font-weight:700;cursor:pointer;
-  display:inline-flex;align-items:center;gap:5px;
+  display:inline-flex;align-items:center;gap:5px;white-space:nowrap;
 }
 .chip.is-active{background:var(--leader);border-color:var(--leader);color:#fff;}
 .chip-talk{border-color:#bfdcc6;background:#f3faf5;color:#2f6b46;font-weight:800;}
@@ -354,6 +354,7 @@ body.chat-zoomed{overflow:hidden;}
 @keyframes bounce{0%,60%,100%{transform:translateY(0);opacity:.5;}30%{transform:translateY(-3px);opacity:1;}}
 .chat-composer{border-top:1px solid var(--line-2);padding:10px 13px calc(11px + var(--safe-b));background:var(--paper-2);}
 .mention-row{display:flex;gap:6px;margin-bottom:8px;overflow-x:auto;padding-bottom:2px;}
+.mention-row .chip{flex:0 0 auto;}
 .chat-input-row{display:flex;gap:8px;align-items:flex-end;}
 .chat-input-row .textarea{resize:none;min-height:42px;max-height:120px;}
 .err-text{color:var(--danger);font-size:12px;}
@@ -552,10 +553,11 @@ body.chat-zoomed{overflow:hidden;}
   body[data-mview="chat"] .chat-card{flex:1;height:auto;min-height:0;max-height:none;border-radius:15px;}
   .chat-card{height:calc(100vh - var(--mbars,104px) - 24px);}
 
-  .chat-head{padding:9px 12px;gap:8px;}
+  .chat-head{padding:9px 12px;gap:8px;flex-wrap:nowrap;}
+  .chat-head > div:first-child{min-width:0;flex:1 1 auto;}
   .chat-head strong{font-size:13.5px;}
   .chat-head p{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-  .chat-head-actions{gap:5px;}
+  .chat-head-actions{gap:5px;flex:0 0 auto;flex-wrap:nowrap;}
   .chat-head-actions .btn{padding:6px 9px;font-size:13px;min-height:38px;}
   /* 휴대폰에서는 버튼을 아이콘만으로 — 한 줄에 들어가게 */
   .chat-head-actions .btn-label{display:none;}

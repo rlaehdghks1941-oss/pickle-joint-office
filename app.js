@@ -1006,7 +1006,13 @@ function demoDiscussReply(staff, turn, ctx) {
   if (turn.order === 1) {
     return `${head} 오늘 일정 ${todayList.length}건에 미완료 할 일 ${open.length}건이니까, 저는 할 일부터 오전에 끝내고 남은 일정은 오후로 몰아 보는 쪽이 좋다고 봐요. 급한 것부터 정리하면 마음이 편해지거든요.`;
   }
-  return `${head} @${prev} 님 말도 맞는데, 근데 시간이 겹치는 일정은 담당이 둘로 나뉘면 결국 둘 다 놓치기 쉬워요. 그래서 저는 겹치는 건 한 사람으로 모으는 쪽에 한 표예요.`;
+  // 중간 발언자 — 바로 앞사람 이름을 부르고 다르게 반응하는 예시를 돌아가며 보여 준다
+  const middle = [
+    `@${prev} 님 말도 맞는데, 근데 시간이 겹치는 일정은 담당이 둘로 나뉘면 결국 둘 다 놓치기 쉬워요. 그래서 저는 겹치는 건 한 사람으로 모으는 쪽에 한 표예요.`,
+    `@${prev} 님 의견에 동의해요! 거기에 하나만 보태면, 오후 일정을 한 칸 비워 두는 게 좋아요. 급한 일이 끼어들 여유가 생기거든요.`,
+    `@${prev} 님 말대로 가면 좋긴 한데, 미완료 할 일이 ${open.length}건이라 오전에 다 끝내기엔 빡빡할 것 같아요. 오늘은 두 개만 확실히 끝내고 하나는 내일로 넘기는 쪽이 어떨까요?`
+  ];
+  return `${head} ${middle[(turn.order - 2 + middle.length) % middle.length]}`;
 }
 
 function boardSummary() {
