@@ -231,10 +231,15 @@ async function pullRemote() {
     for (const t of TABLES) next[t] = await sbFetch(`/${t}?select=*&order=created_at.asc&limit=2000`) || [];
     let changed = false;
     for (const t of TABLES) {
-      if (JSON.stringify(next[t]) !== JSON.stringify(state[t])) { state[t] = next[t]; changed = true; }
+      if (stableString(next[t]) !== stableString(state[t])) { state[t] = next[t]; changed = true; }
     }
     if (changed) { saveLocal(); renderAll(); }
   } catch (e) { /* 조용히 넘어가고 다음 주기에 재시도 */ }
+}
+
+// 컬럼 순서 차이 때문에 같은 데이터가 계속 '변경됨'으로 보이지 않도록 키를 정렬해 비교
+function stableString(arr) {
+  return JSON.stringify((arr || []).map((o) => Object.keys(o).sort().reduce((acc, k) => { acc[k] = o[k]; return acc; }, {})));
 }
 
 async function dbInsert(table, row) {
