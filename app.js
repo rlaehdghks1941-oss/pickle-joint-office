@@ -478,7 +478,8 @@ function renderSelects() {
   $('#mentionRow').innerHTML = active.map((m) =>
     `<button class="chip" type="button" data-mention="${esc(m.name)}" style="border-color:${esc(m.color)}55">${esc(m.emoji)} @${esc(m.name)}</button>`
   ).join('') + (active.length
-    ? `<button class="chip" type="button" data-mention="전체">📣 전체 소집</button>`
+    ? `<button class="chip" type="button" data-mention="전체">📣 전체 소집</button>
+       <button class="chip chip-talk" type="button" data-discuss="1">🤝 합동 토론</button>`
     : `<span class="hint">⚙️ 설정에서 사원을 켜면 여기에 나타나요</span>`);
 }
 
@@ -791,6 +792,7 @@ async function sendChat(rawText) {
 }
 
 async function summonAll() {
+  if (discussion.running) { toast('합동 토론이 끝난 뒤에 소집해 주세요'); return; }
   const box = $('#chatInput');
   const typed = box.value.trim();
   const text = typed || '📣 전체 소집합니다. 각자 담당 관점에서 지금 보드 기준으로 확인할 일과 제안을 한 번씩 말해 주세요.';
@@ -813,6 +815,136 @@ function summonTargets() {
   const active = activeAIStaff().map((m) => m.id);
   const ready = active.filter((id) => hasKey(id));
   return ready.length ? ready : active;
+}
+
+/* ---------------------------------------------------------------- 합동 토론 */
+// 사원들이 한 명씩 이어 말하는 릴레이 토론.
+// 앞사람의 답변이 곧바로 방에 올라가고(실시간), 다음 사원의 프롬프트에는 그 답까지 포함된
+// 최신 대화가 들어간다. 무료 한도(429)를 피하려고 사원 사이에 잠깐 쉬며 순서대로 부른다.
+const discussion = { running: false, stop: false, topic: '' };
+
+function updateDiscussButton() {
+  const btn = $('#btnDiscuss');
+  if (!btn) return;
+  btn.textContent = discussion.running ? '⏹ 중단' : '🤝 합동 토론';
+  btn.classList.toggle('is-running', discussion.running);
+  const sum = $('#btnSummonAll');
+  if (sum) sum.disabled = discussion.running; // 토론 중에 전원 소집이 끼어들지 않게
+}
+
+function latestLeaderText() {
+  const last = state.messages.filter((m) => m.role === 'leader' && m.kind !== 'system').slice(-1)[0];
+  return last ? String(last.text || '').trim() : '';
+}
+
+async function startDiscussion() {
+  // 토론 중에 누르면 '중단' 역할: 지금 답변이 끝나는 대로 멈춘다(중복 실행도 막힌다)
+  if (discussion.running) {
+    discussion.stop = true;
+    updateDiscussButton();
+    toast('지금 사원의 답변이 끝나면 멈출게요');
+    return;
+  }
+
+  const targets = summonTargets();
+  if (!targets.length) {
+    toast('⚙️ 설정에서 AI 사원을 먼저 켜 주세요');
+    openSettings();
+    return;
+  }
+
+  const box = $('#chatInput');
+  const typed = box.value.trim();
+  const topic = typed || latestLeaderText() || '지금 보드 기준으로 이번 주 우선순위와 다음 할 일을 정해 주세요.';
+  if (typed) { box.value = ''; autoGrow(box); }
+
+  discussion.running = true;
+  discussion.stop = false;
+  discussion.topic = topic;
+  updateDiscussButton();
+
+  const names = targets.map((id) => (memberById(id) || AI_STAFF.find((m) => m.id === id) || {}).name).filter(Boolean).join(' → ');
+  await postMessage({
+    text: `🤝 합동 토론을 시작합니다.\n주제: ${topic}\n발언 순서: ${names}`,
+    author: leader(), kind: 'system'
+  });
+
+  let spoke = 0;
+  for (let i = 0; i < targets.length; i++) {
+    if (discussion.stop) break;
+    const id = targets[i];
+    const staff = memberById(id) || AI_STAFF.find((m) => m.id === id);
+    if (!staff) continue;
+    state.typing.add(id);
+    renderChat();
+    try {
+      // 앞사람이 남긴 답변이 이미 방에 올라와 있으므로, 이 시점의 최신 대화가 프롬프트에 들어간다
+      const reply = await discussOne(id, topic, i, targets.length);
+      await postMessage({ text: reply || '(빈 응답을 받았어요)', author: staff });
+      spoke++;
+    } catch (e) {
+      await postMessage({
+        text: `⚠️ ${staff.name} 응답을 가져오지 못했어요: ${String(e.message || e).slice(0, 240)}\n(토론은 다음 사원으로 이어집니다)`,
+        author: staff
+      });
+    } finally {
+      state.typing.delete(id);
+      renderChat();
+    }
+    if (i < targets.length - 1 && !discussion.stop) await sleep(600);
+  }
+
+  const stopped = discussion.stop;
+  discussion.running = false;
+  discussion.stop = false;
+  updateDiscussButton();
+  await postMessage({
+    text: stopped
+      ? `⏹ 합동 토론을 중단했어요. (${spoke}명 발언까지)`
+      : `✅ 합동 토론을 마쳤어요. (${spoke}명 발언) 마지막 사원의 '📋 최종 합의안'을 확인해 주세요.`,
+    author: leader(), kind: 'system'
+  });
+  toast(stopped ? '합동 토론을 중단했어요' : '합동 토론을 마쳤어요');
+}
+
+async function discussOne(id, topic, index, total) {
+  const staff = memberById(id) || AI_STAFF.find((m) => m.id === id);
+  const cfg = AI_CFG[id];
+  const key = (state.settings[cfg.keyField] || '').trim();
+  if (!key) {
+    await sleep(500 + Math.random() * 400);
+    return demoDiscussReply(staff, index, total);
+  }
+  const prompt = buildDiscussPrompt(staff, topic, index, total);
+  return await callProvider(id, topic, prompt); // 순서 보장을 위해 한 명씩 await
+}
+
+function buildDiscussPrompt(staff, topic, index, total) {
+  const first = index === 0;
+  const last = index === total - 1;
+  const roleRule = first
+    ? '너는 이번 합동 토론의 첫 발언자다. 팀장의 요청을 구조화해 제안하라: 핵심 판단 → 단계별 접근 → 필요한 자료·확인 사항 → 예상 리스크 순서로.'
+    : last
+      ? '너는 이번 합동 토론의 마지막 발언자다. 앞선 사원들의 의견을 모두 읽고 (1) 내 관점의 보완·반론 1~2개를 말한 뒤, (2) 팀장 김동환님께 드리는 "📋 최종 합의안 / 추천 실행안"을 번호로 정리하라. 서로 다른 의견은 어느 쪽을 택할지 이유와 함께 결론내려라.'
+      : '너는 중간 발언자다. 앞선 사원들의 의견을 꼼꼼히 읽고 빠진 점·위험·비용·일정 리스크를 짚은 뒤 보완 아이디어나 대안을 더하라. 이미 나온 말은 반복하지 말고 3~5문장 또는 짧은 불릿으로.';
+  const sys = `당신은 한국 오피스 팀 '합동실'의 사원 ${staff.name}입니다. 팀장은 ${state.settings.leaderName || '김동환'}님입니다.
+지금은 여러 AI 사원이 차례로 이어 말하는 '합동 토론' 중입니다. 팀장에게 보고하듯 간결하고 실무적인 한국어로, 인사말·자기소개 없이 바로 본론만 말하세요.
+${roleRule}`;
+  const user = `[공유 보드 현황]\n${boardSummary()}\n\n[지금까지의 회의실 대화 — 맨 마지막이 바로 앞사람의 발언]\n${recentTranscript(24)}\n\n[팀장의 토론 주제·지시]\n${topic}\n\n[발언 순서] ${index + 1}번째 / 전체 ${total}명`;
+  return { sys, user };
+}
+
+function demoDiscussReply(staff, index, total) {
+  const todayList = schedulesOn(todayStr());
+  const open = openTodos();
+  const head = `⚠️ ${staff.name} API 키가 없어 데모로 참여합니다.`;
+  if (index === 0) {
+    return `${head}\n[제안] 오늘 일정 ${todayList.length}건, 미완료 할 일 ${open.length}건을 기준으로 보면 ① 미완료 할 일 상위 2건을 오전에 끝내고 ② 남은 일정은 오후로 몰아 배치하는 순서가 좋겠습니다. 필요한 자료와 확인 사항을 먼저 정리해 두겠습니다.`;
+  }
+  if (index === total - 1) {
+    return `${head}\n[보완] 앞선 의견대로 진행하되, 시간이 겹치는 일정은 담당을 한 명으로 모으는 편이 안전합니다.\n\n📋 최종 합의안\n1. 오전 — 미완료 할 일 2건 처리(담당 김동환)\n2. 오후 — 남은 일정 집중 배치, 겹치면 담당 1명으로 통합\n3. 내일 아침 — 처리 결과와 남은 리스크 5분 점검`;
+  }
+  return `${head}\n[보완] 앞선 제안에서 '확인 필요'로 남은 부분이 실제 일정과 충돌할 수 있습니다. 오늘 ${todayList.length}건 중 시간이 정해진 일정부터 확정하고, 나머지는 여유 시간에 배치하는 편이 안전합니다. 대안으로 미완료 할 일을 내일로 미루는 선택지도 남겨 두세요.`;
 }
 
 function boardSummary() {
@@ -1008,11 +1140,11 @@ async function directCall({ provider, apiKey, model, sys, user }) {
   return { ok: false, status: 0, text: 'unsupported provider: ' + provider };
 }
 
-async function callProvider(id, requestText) {
+async function callProvider(id, requestText, customPrompt) {
   const cfg = AI_CFG[id];
   const staff = memberById(id) || AI_STAFF.find((m) => m.id === id);
   const model = (state.settings[cfg.modelField] || '').trim() || cfg.model;
-  const { sys, user } = buildPrompt(staff, requestText);
+  const { sys, user } = customPrompt || buildPrompt(staff, requestText);
 
   if (id === 'ai-chatgpt') {
     const key = state.settings.openaiKey.trim();
@@ -1552,6 +1684,7 @@ function bindEvents() {
   });
   $('#chatInput').addEventListener('input', (e) => autoGrow(e.target));
   $('#btnSummonAll').addEventListener('click', summonAll);
+  $('#btnDiscuss').addEventListener('click', startDiscussion);
   // 말풍선의 × — 잘못 온 오류 메시지 같은 것을 기기·서버 양쪽에서 지운다
   $('#chatLog').addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-del-msg]');
@@ -1564,8 +1697,9 @@ function bindEvents() {
     toast('메시지를 삭제했어요');
   });
   $('#mentionRow').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-mention]');
+    const b = e.target.closest('[data-mention], [data-discuss]');
     if (!b) return;
+    if (b.dataset.discuss) { startDiscussion(); return; }
     if (b.dataset.mention === '전체') { summonAll(); return; }
     const input = $('#chatInput');
     const token = `@${b.dataset.mention} `;
@@ -1677,6 +1811,7 @@ function init() {
   bindEvents();
   renderAll();
   refreshGuide();
+  updateDiscussButton();
   if (state.settings.sbUrl && state.settings.sbKey) connectSupabase({ silent: true });
   else setSbStatus('', '아직 연결되지 않았어요.');
 }
